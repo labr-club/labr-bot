@@ -212,6 +212,8 @@ function buildRunTool(overrides = {}) {
     dropGroundCheck: () => [],
     capCheck: async () => ({ usd: 1, over: null }),
     repeatGuard: createRepeatGuard(),
+    hostKeyOwnerNote: () => '',
+    solanaFailHint: (a) => `-# low SOL ${a}`,
     repeatNote,
     recordSend: () => {},
     postPayoutLog: (x) => logs.push({ senderId: x?.senderId, transferHash: x?.transferHash, via: x?.via ?? null }),

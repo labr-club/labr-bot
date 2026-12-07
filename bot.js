@@ -41,6 +41,7 @@ import { createShutdown } from './shutdown.js';
 import { createSecretBox } from './secrets.js';
 import { parseDefaultChain, defaultChainPrompt, defaultChainWarning, SOLANA_CHAIN_ID } from './default-chain.js';
 import { createRepeatGuard } from './repeat-guard.js';
+import { formatUnits, solanaFeeCheck, solanaFailHint, parseBalanceCommand, balanceChain, formatBalance } from './wallet-balance.js';
 
 // ─── Config ──────────────────────────────────────────────────────────────────
 
@@ -139,6 +140,15 @@ const ALLOWED_USERS = new Set(
   DISCORD_ALLOWED_USERS.split(',').map((s) => s.trim()).filter(Boolean)
 );
 const OWNER_HOST_KEY = OWNER_USES_HOST_KEY === 'false' ? null : QUIDLI_API_KEY;
+
+// Why a sender with no key of their own can't use the bot's key. A tester
+// posting from an account that wasn't BOT_OWNER_ID was told "you don't have a
+// key linked" and made a new Connect key they didn't need (2026-12-07).
+function hostKeyOwnerNote() {
+  if (!OWNER_HOST_KEY) return '';
+  if (!BOT_OWNER_ID) return ' This bot has its own Connect key, but BOT_OWNER_ID is empty in its .env, so that key pays for nobody. If this user runs the bot, tell them to set BOT_OWNER_ID to their own Discord user ID (Developer Mode on, right-click their name, Copy User ID) and restart it.';
+  return ` This bot's own Connect key only pays for its owner (Discord ID ${BOT_OWNER_ID}), and this user isn't that account. If they say they run this bot, tell them BOT_OWNER_ID in its .env must be the Discord user ID of the account they post from (Developer Mode on, right-click their name, Copy User ID), then restart it. Their Connect key is fine; they don't need a new one.`;
+}
 const ALLOWED_GUILDS = new Set(
   DISCORD_ALLOWED_GUILDS.split(',').map((s) => s.trim()).filter(Boolean)
 );
@@ -234,7 +244,7 @@ You are DiscoCentaur, a Discord bot that sends crypto tokens to people using Qui
 - Balances come back as balanceInWei with a decimals field — divide before showing a human number, and use the symbol from the response.
 - Before a drop that looks large, or after a drop fails for funding reasons, check the balance and say plainly what's short — the token or the gas.
 - Do NOT check balance before every routine drop; it's an extra call and most drops are fine.
-- In a server channel, never state how much anyone holds — not a balance, not what's left after a send (leftInConnect included). Say only whether it covers the send ("You've got enough for that"). If they ask for their balance in a channel, tell them to DM you for it.
+- In a server channel, never state how much anyone holds — not a balance, not what's left after a send (leftInConnect included). Say only whether it covers the send ("You've got enough for that"). If they ask for their balance in a channel, tell them to type !balance (or !balance followed by a chain name): the bot DMs it to them.
 
 ## Sending tokens (connect_drop)
 - Pass people straight to connect_drop as recipients — Connect resolves them to the right wallet for the chain and creates one if they don't have one yet. You don't need connect_lookup first. If the result still says "processing", Connect is setting up the recipient's wallet and nothing was sent: tell the user to ask again in a minute.
@@ -1499,14 +1509,6 @@ function isBotRecipient(r, botId) {
   return !!u && !!me && (u === me.username.toLowerCase() || u === String(me.tag ?? '').toLowerCase());
 }
 
-function formatUnits(wei, decimals) {
-  const d = BigInt(decimals);
-  const base = 10n ** d;
-  const whole = wei / base;
-  let frac = (wei % base).toString().padStart(Number(d), '0').replace(/0+$/, '').slice(0, 6);
-  return frac ? `${whole}.${frac}` : `${whole}`;
-}
-
 // Returns { label, line, problem }. Never throws: a balance read that fails
 // leaves the send to Connect, which refuses it itself if the money isn't there.
 async function dropSource(input, apiKey, senderApiKey, senderUser) {
@@ -1529,11 +1531,19 @@ async function dropSource(input, apiKey, senderApiKey, senderUser) {
   try { need = BigInt(input?.amountInWeiPerRecipient ?? 0) * BigInt(Array.isArray(input?.recipients) ? input.recipients.length : 1); } catch {}
   // No balance here: these lines are posted in public channels.
   const line = `-# Paying from ${label}`;
-  const problem = need !== null && need > 0n && have < need
-    ? `⚠️ Not sent: ${who} on ${chain} doesn't have enough ${symbol} for this (needs ${formatUnits(need, decimals)}). Top up \`${addr}\` and try again.` +
-      (senderApiKey ? '' : '\n-# No Connect key of yours is linked to Labr, so this would have paid from the treasury. DM me `!connect <your-key>` to pay from your own wallet.')
+  const noKeyNote = senderApiKey ? '' : '\n-# No Connect key of yours is linked to Labr, so this would have paid from the treasury. DM me `!connect <your-key>` to pay from your own wallet.';
+  let problem = need !== null && need > 0n && have < need
+    ? `⚠️ Not sent: ${who} on ${chain} doesn't have enough ${symbol} for this (needs ${formatUnits(need, decimals)}). Top up \`${addr}\` and try again.` + noKeyNote
     : null;
-  return { label, line, problem, chain, symbol, decimals, addr, who };
+  // Solana: the sender pays fees in SOL, plus ~0.002 SOL the first time
+  // someone gets a token. Stop what can't go; warn when it's low.
+  let solNote = null;
+  if (!problem && chainId === SOLANA_CHAIN_ID && need !== null) {
+    const fee = solanaFeeCheck({ bal, tokenContract: input?.tokenContract, need, recipients: input?.recipients?.length ?? 1, addr });
+    if (fee.problem) problem = `⚠️ Not sent: ${who} on Solana ${fee.problem}` + noKeyNote;
+    solNote = fee.note;
+  }
+  return { label, line, problem, solNote, chain, symbol, decimals, addr, who };
 }
 
 const DROP_SHAPED = new Set(['connect_drop', 'schedule_drop', 'conditional_drop']);
@@ -1827,7 +1837,7 @@ async function runTool(name, input, {
     }
     const isOwner = BOT_OWNER_ID && String(senderId) === String(BOT_OWNER_ID);
     const keyToUse = senderApiKey || (isOwner ? OWNER_HOST_KEY : null);
-    if (!keyToUse) return 'Error: this needs your own Quidli key. Tell the user, in your own words: get a key at connect.quid.li, then DM me `!connect <your-key>` to link it.';
+    if (!keyToUse) return 'Error: this needs your own Quidli key. Tell the user, in your own words: get a key at connect.quid.li, then DM me `!connect <your-key>` to link it.' + hostKeyOwnerNote();
     if (!confirmed) {
       const held = heldActions.hold({ tool: name, input, senderId, channelId: currentChannelId, contextId });
       if (held.error) return JSON.stringify({ status: 'refused', executed: false, error: held.error });
@@ -1891,9 +1901,10 @@ async function runTool(name, input, {
       // retry with the same key, which only the bot can do now.
       let src = null;
       if (name === 'connect_drop') {
-        if (!keyToUse) return 'Error: this needs your own Quidli key. Tell the user, in your own words: get a key at connect.quid.li, then DM me `!connect <your-key>` to link it. Labr pays from your own Connect wallet.';
+        if (!keyToUse) return 'Error: this needs your own Quidli key. Tell the user, in your own words: get a key at connect.quid.li, then DM me `!connect <your-key>` to link it. Labr pays from your own Connect wallet.' + hostKeyOwnerNote();
         src = preSrc ?? await dropSource(input, keyToUse, senderApiKey, senderUser);
         if (src.problem) { if (repeatClaimed) repeatGuard.release(senderId, input); heldNotices?.push(src.problem); return JSON.stringify({ status: 'refused', executed: false, error: src.problem + ' The bot already posted this; do not restate the wallet address.' }); }
+        if (src.solNote) heldNotices?.push(src.solNote);
       }
       const callInput = name === 'connect_drop' ? { ...input, idempotencyKey: crypto.randomUUID() } : input;
       let mcpOut = await mcpCallTool(name, callInput, keyToUse);
@@ -1918,6 +1929,7 @@ async function runTool(name, input, {
         // keeps the claim, since it may still have gone through.
         if (body?.transferHash) repeatGuard.mark(senderId, input);
         else if (repeatClaimed && Number(body?.httpStatus) >= 400) repeatGuard.release(senderId, input);
+        if (!body?.transferHash && Number(body?.httpStatus) >= 400 && src?.solNote) heldNotices?.push(solanaFailHint(src.addr));
         if (body?.transferHash && src?.line) {
           heldNotices?.push(src.line.replace('Paying from', 'Paid from'));
           recordSend(senderId, src.usd ?? (await capCheck(senderId, input, src)).usd);
@@ -1928,7 +1940,7 @@ async function runTool(name, input, {
       if (name === 'connect_drop_balance' && !isPrivateChat) {
         return JSON.stringify({
           groupChat: true,
-          instruction: 'Server channel: do not state any amount from this result. Say only whether it covers the send; for the actual balance, tell the user to DM you.',
+          instruction: 'Server channel: do not state any amount from this result. Say only whether it covers the send; for the actual balance, tell the user to type `!balance`, which DMs it to them.',
           result: mcpOut,
         });
       }
@@ -1938,7 +1950,7 @@ async function runTool(name, input, {
       if (name === 'connect_drop' && !confirmed) heldOutcomeRecords.push(contextId ?? currentChannelId, formatToolRecord(name, input, { error: err.message }));
       if (keyToUse) throw err;
       const reason = mcpFailureReason(err);
-      if (reason === 'auth') return 'Error: this needs your own Quidli key. Tell the user, in your own words: get a key at connect.quid.li, then DM me `!connect <your-key>` to link it. Takes a minute, and it only has to be done once.';
+      if (reason === 'auth') return 'Error: this needs your own Quidli key. Tell the user, in your own words: get a key at connect.quid.li, then DM me `!connect <your-key>` to link it. Takes a minute, and it only has to be done once.' + hostKeyOwnerNote();
       if (reason === 'quota') return 'Error: Connect is rate-limiting anonymous requests right now. Tell the user, in your own words: linking their own Quidli key gives them their own quota and avoids this.';
       throw err;
     }
@@ -2410,12 +2422,18 @@ function friendlyProviderError(provider, err) {
     const providerName = provider === 'gemini' ? 'Gemini' : provider === 'openai' ? 'OpenAI' : 'Anthropic';
     return `⚠️ ${providerName} API quota exceeded. You can:\n• Wait a moment and try again\n• Switch back to Claude with \`switch to claude\`\n• Add billing to your ${providerName} account`;
   }
+  const aiName = { gemini: 'Gemini', openai: 'OpenAI', hermes: 'Nous Portal', anthropic: 'Anthropic' }[provider] ?? provider;
   // Auth errors
   if (msg.includes('401') || msg.includes('403') || msg.includes('invalid') && msg.toLowerCase().includes('key')) {
-    return `⚠️ Invalid API key for ${provider}. Check your \`.env\` and restart the bot.`;
+    return `⚠️ ${aiName} (the AI provider) rejected its API key. Check that key in \`.env\` and restart the bot. Your Quidli Connect key isn't affected.`;
+  }
+  // Their side, for a moment: overloaded, 5xx, timeouts, dropped connections.
+  // Someone reset a key that was fine after a raw error like this (2026-12-07).
+  if (/\b(5\d\d)\b|overloaded|internal server error|bad gateway|service unavailable|timed? ?out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|socket hang up|fetch failed|network/i.test(msg)) {
+    return `⚠️ ${aiName} (the AI provider) had a temporary problem. Your keys are fine, so there's nothing to reset. Try again in a minute. If you'd asked for a send, look for its receipt first; asking again within 2 minutes waits for \`!confirm\`, so it can't pay twice.`;
   }
   // Generic fallback — still friendlier than raw JSON
-  return `⚠️ ${provider} error: ${msg.slice(0, 200)}`;
+  return `⚠️ ${aiName} (the AI provider) error: ${msg.slice(0, 200)}`;
 }
 
 // ─── Provider agentic loops ───────────────────────────────────────────────────
@@ -2887,7 +2905,7 @@ async function handleMessage(message) {
     ? '[User has a personal Quidli API key connected — drops will use their Smart Send wallet]'
     : isOwner && OWNER_HOST_KEY
       ? '[User is the bot owner — drops will use the host Smart Send wallet]'
-      : '[User has NO personal Quidli API key — do NOT execute any drops. If they request a drop, tell them they must first DM me `!connect <your-api-key>` to link their Quidli account (get a key at connect.quid.li). Do not proceed with any token transfer.]';
+      : `[User has NO personal Quidli API key — do NOT execute any drops. If they request a drop, tell them they must first DM me \`!connect <your-api-key>\` to link their Quidli account (get a key at connect.quid.li). Do not proceed with any token transfer.${hostKeyOwnerNote()}]`;
   const now = new Date();
   const timeContext = `[Current date and time: ${now.toUTCString()} | Local ISO: ${now.toISOString()}]`;
   const plainNames = await resolvePlainNames(message).catch(() => ({ users: [], note: '' }));
@@ -3173,6 +3191,7 @@ async function handleDM(message) {
       '`!bankr-remove` — remove your Bankr key\n' +
       '`!llm <provider> <api-key>` — bring your own LLM key (anthropic, gemini, openai, openrouter for 100+ models, or hermes)\n' +
       '`!llm-remove` — remove your LLM key\n' +
+      '`!balance [chain]` — what your Connect wallet holds, including SOL for fees on Solana (default chain if none named)\n' +
       '`!confirm <code>` / `!cancel <code>` — run or drop a transfer held for confirmation (`!confirm` alone lists them)\n' +
       (ACCESS ? '`!verify` — check your wallet and get the holder role\n' : '') + '\n' +
       '📄 Attach a PDF (up to 3, 10 MB each, text-based) and I\'ll read it. While a document is in the conversation, any transfer I start waits for your `!confirm`.\n\n' +
@@ -3183,6 +3202,37 @@ async function handleDM(message) {
 
   // Anything else in a DM: full agent conversation, same as in a server channel
   await handleMessage(message);
+}
+
+// ─── !balance ──────────────────────────────────────────────────────────────────
+
+async function handleBalance(message, { chain: named }) {
+  const senderId = message.author.id;
+  const inChannel = !!message.guild;
+  const picked = balanceChain(named, DEFAULT_CHAIN_INFO);
+  const say = async (text) => {
+    if (!inChannel) return message.reply(text);
+    const sent = await message.author.send(text).then(() => true).catch(() => false);
+    return message.reply(sent ? '📬 Sent your balance to your DMs.' : 'I couldn\'t DM you. Open your DMs to me (or DM me `!balance`) and try again.');
+  };
+  if (picked.error) return message.reply(picked.error);
+  const senderApiKey = getUserApiKey(senderId);
+  const isOwner = BOT_OWNER_ID && String(senderId) === String(BOT_OWNER_ID);
+  const key = senderApiKey || (isOwner ? OWNER_HOST_KEY : null);
+  if (!key) {
+    const why = !OWNER_HOST_KEY ? ''
+      : !BOT_OWNER_ID ? '\n-# This bot has its own Connect key, but BOT_OWNER_ID is empty in its .env, so it pays for nobody. If you run this bot, set it to your Discord user ID and restart.'
+      : '\n-# This bot\'s own Connect key only pays for its owner. If you run this bot, BOT_OWNER_ID in its .env must be the ID of the account you post from.';
+    return message.reply(`No Connect key is linked for you. Get one at https://connect.quid.li, then DM me \`!connect <your-key>\`.${why}`);
+  }
+  let bal;
+  try { bal = JSON.parse(await mcpCallTool('connect_drop_balance', { chainId: picked.chain.id }, key)); }
+  catch (err) { return message.reply(`⚠️ Couldn't read the balance from Quidli Connect: ${String(err.message).slice(0, 150)}. Try again in a minute.`); }
+  if (Number(bal?.httpStatus) >= 400 || !bal?.walletAddress) {
+    return message.reply(`⚠️ Quidli Connect didn't return a wallet on ${picked.chain.name}${bal?.error ? `: ${String(bal.error).slice(0, 150)}` : ''}. Is Smart Send on at https://connect.quid.li?`);
+  }
+  const who = senderApiKey ? 'Your Connect wallet' : 'The bot\'s wallet (your Connect key from setup)';
+  await say(formatBalance(bal, picked.chain, { who }));
 }
 
 // ─── Held-transfer confirmation ───────────────────────────────────────────────
@@ -3372,6 +3422,15 @@ client.once(Events.ClientReady, (c) => {
   console.log(`   Default LLM: ${DEFAULT_LLM_PROVIDER} (${defaultModel})`);
   console.log(`   Prompt: ${PROMPT_SOURCE}`);
   console.log(`   Default chain: ${DEFAULT_CHAIN_INFO.name}`);
+  // Who the bot's Connect key pays for. Printed by name, so a host who posts
+  // from a second account sees at a glance that it isn't the owner.
+  if (OWNER_HOST_KEY && !BOT_OWNER_ID) {
+    console.warn('⚠️  QUIDLI_API_KEY is set but BOT_OWNER_ID is empty, so the bot\'s Connect key pays for nobody. Set BOT_OWNER_ID to your Discord user ID (or run npm run setup) and restart.');
+  } else if (OWNER_HOST_KEY) {
+    c.users.fetch(BOT_OWNER_ID)
+      .then((u) => console.log(`   Owner: @${u.username} (${BOT_OWNER_ID}), the only account the bot's Connect key pays for`))
+      .catch(() => console.warn(`⚠️  BOT_OWNER_ID ${BOT_OWNER_ID} isn't a Discord user the bot can find. Check it in .env: the bot's Connect key only pays for that account.`));
+  }
   console.log(`   Payout approval: ${PAYOUT_USES_WORLD_ID ? (worldGate.configured ? 'World ID' : 'World ID requested but NOT configured, payouts disabled') : '!confirm'}`);
   if (GEMINI_API_KEY) console.log(`   Gemini: ${GEMINI_MODEL} ✓`);
   if (OPENAI_API_KEY) console.log(`   OpenAI: ${OPENAI_MODEL} ✓`);
@@ -3451,6 +3510,13 @@ client.on(Events.MessageCreate, async (message) => {
       replies: '✅ Sends now wait for `!confirm` when you\'re replying to someone else\'s message.',
     }[choice];
     await message.reply(`${said} A document in the chat still makes sends wait.`).catch(() => {});
+    return;
+  }
+  // !balance works in DMs and channels, mention or not. Amounts only ever go
+  // to the sender's DMs.
+  const balanceCmd = parseBalanceCommand(message.content, message.client.user?.id);
+  if (balanceCmd) {
+    handleBalance(message, balanceCmd).catch((err) => console.error('[balance] error:', err));
     return;
   }
   // !verify works in DMs and channels, mention or not; it only checks the sender.

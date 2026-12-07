@@ -419,9 +419,9 @@ async function main() {
     ok(`Connected as ${me.username ?? 'your account'}`);
 
     console.log('\n  Which chain should the bot use when someone doesn\'t name one?');
-    console.log('  People can still name any chain in a request.');
+    console.log('  Pick the one most of your payouts will be on. People can still name any chain in a request.');
     const choices = await chainChoices(v.QUIDLI_API_KEY);
-    choices.forEach((c, i) => console.log(`    ${i + 1}. ${c.name}${c.sponsored ? ' (gas is sponsored, recommended)' : ` (sender pays gas in ${c.native})`}`));
+    choices.forEach((c, i) => console.log(`    ${i + 1}. ${c.name}${c.sponsored ? ' (gas is sponsored)' : ` (sender pays gas in ${c.native})`}`));
     const was = choices.findIndex((c) => c.id === findChain(existing.get('DEFAULT_CHAIN'))?.id);
     const pick = Number(await ask('  Which one?', String(was >= 0 ? was + 1 : 1)));
     const picked = choices[Math.max(1, Math.min(choices.length, pick || 1)) - 1];
@@ -437,6 +437,7 @@ async function main() {
         ? 'It has under 0.01 SOL. Add some: each send costs a small fee, and paying someone a token for the first time costs about 0.002 SOL.'
         : `It has no ${chain.native}. ${gasNote(chain)}`);
     }
+    console.log('  Sending on another chain too? Its wallet needs that chain\'s gas token. Once the bot runs, `!balance <chain>` shows what each one holds.');
     break;
   }
 

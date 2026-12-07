@@ -11,6 +11,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
+import { formatUnits, solanaFeeCheck, solanaFailHint } from '../wallet-balance.js';
+
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SRC = readFileSync(join(ROOT, 'bot.js'), 'utf8');
 const grab = (name) => {
@@ -60,7 +62,7 @@ function payoutsChannel() {
 
 test('#payouts receipt: full line when the paying wallet is known', () => {
   const { sent, activeGuild } = payoutsChannel();
-  const { postPayoutLog } = build(['formatUnits', 'postPayoutLog'], { activeGuild, CHAIN_NAMES: { 8453: 'Base' }, console: quiet });
+  const { postPayoutLog } = build(['postPayoutLog'], { formatUnits, activeGuild, CHAIN_NAMES: { 8453: 'Base' }, console: quiet });
   postPayoutLog({
     src: { decimals: 6, symbol: 'USDC', chain: 'Base', who: "@jules's Connect wallet", addr: '0xabc' },
     input: { chainId: 8453, amountInWeiPerRecipient: '2500000', recipients: [{ type: 'discord', id: '1' }, { type: 'github', username: 'kenji-dev' }] },
@@ -76,7 +78,7 @@ test('#payouts receipt: full line when the paying wallet is known', () => {
 
 test('#payouts receipt: still posted when the paying wallet could not be read', () => {
   const { sent, activeGuild } = payoutsChannel();
-  const { postPayoutLog } = build(['formatUnits', 'postPayoutLog'], { activeGuild, CHAIN_NAMES: { 5042: 'Arc' }, console: quiet });
+  const { postPayoutLog } = build(['postPayoutLog'], { formatUnits, activeGuild, CHAIN_NAMES: { 5042: 'Arc' }, console: quiet });
   postPayoutLog({ src: null, input: { chainId: 5042, amountInWeiPerRecipient: '1', recipients: [{ type: 'discord', id: '1' }] }, senderId: '9', explorerUrl: null, transferHash: '0xdead', via: 'watcher' });
   assert.equal(sent.length, 1);
   assert.match(sent[0].content, /<@9> paid <@1> on Arc \(watcher\)\ntx `0xdead`$/);
@@ -84,7 +86,7 @@ test('#payouts receipt: still posted when the paying wallet could not be read', 
 });
 
 test('#payouts receipt: no channel called payouts means no post and no error', () => {
-  const { postPayoutLog } = build(['formatUnits', 'postPayoutLog'], { activeGuild: null, CHAIN_NAMES: {}, console: quiet });
+  const { postPayoutLog } = build(['postPayoutLog'], { formatUnits, activeGuild: null, CHAIN_NAMES: {}, console: quiet });
   assert.doesNotThrow(() => postPayoutLog({ src: null, input: {}, senderId: '9', transferHash: '0x1' }));
 });
 
