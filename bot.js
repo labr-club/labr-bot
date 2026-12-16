@@ -48,6 +48,7 @@ import { createSecretBox, encryptPlaintextKeys, NO_MASTER_KEY_REPLY, HOST_ACCESS
 import { parseDefaultChain, defaultChainPrompt, defaultChainWarning, SOLANA_CHAIN_ID } from './default-chain.js';
 import { createRepeatGuard } from './repeat-guard.js';
 import { formatUnits, solanaFeeCheck, solanaFailHint, parseBalanceCommand, balanceChain, formatBalance } from './wallet-balance.js';
+import { parseAllowedUsers, refusalText, createAccessGate } from './access-gate.js';
 
 // ─── Config ──────────────────────────────────────────────────────────────────
 
@@ -100,7 +101,7 @@ const {
   //
   // Paid tiers can use any of the 200+ slugs (anthropic/claude-sonnet-4.6, etc).
   // Users can override per-channel with: !llm hermes <key> <model>
-  NOUS_MODEL = 'tencent/hy4-flash:free',
+  NOUS_MODEL = 'upstage/solar-mini-4-5:free',
   REQUIRE_USER_LLM_KEY = 'false', // Legacy — host keys are now owner/allowlist-only regardless
   // Who may spend the HOST's LLM keys. The owner always can. Everyone else must
   // either be listed here (handle or numeric ID), hold a role in
@@ -147,9 +148,10 @@ if (!QUIDLI_API_KEY) console.warn('⚠️  QUIDLI_API_KEY not set — only users
 const ACTIVE_CHANNELS = new Set(
   DISCORD_ACTIVE_CHANNELS.split(',').map((s) => s.trim()).filter(Boolean)
 );
-const ALLOWED_USERS = new Set(
-  DISCORD_ALLOWED_USERS.split(',').map((s) => s.trim()).filter(Boolean)
-);
+// Who may use the bot at all. Checked once, at the top of onMessageCreate,
+// before every command, DM and chat. Empty = everyone.
+const accessGate = createAccessGate({ allowed: parseAllowedUsers(DISCORD_ALLOWED_USERS, BOT_OWNER_ID) });
+const ACCESS_REFUSAL = refusalText({ name: 'Labr', url: 'https://github.com/labr-club/labr-bot#quick-start-about-5-minutes', minutes: 5 });
 const OWNER_HOST_KEY = OWNER_USES_HOST_KEY === 'false' ? null : QUIDLI_API_KEY;
 
 // Why a sender with no key of their own can't use the bot's key. A tester
@@ -2842,11 +2844,6 @@ async function handleMessage(message) {
   // DMs are always engaged; in servers, require a mention or an active channel
   if (!isDM && !isMentioned && !isActiveChannel) return;
 
-  if (ALLOWED_USERS.size > 0 && !ALLOWED_USERS.has(message.author.id)) {
-    await message.reply('You are not authorized to use this bot.').catch(() => {});
-    return;
-  }
-
   if (!isDM && ALLOWED_ROLES.size > 0) {
     const memberRoles = message.member?.roles.cache.map((r) => r.name) ?? [];
     const hasRole = memberRoles.some((r) => ALLOWED_ROLES.has(r));
@@ -3307,7 +3304,7 @@ async function handleDM(message) {
         '  Example: `!llm openrouter sk-or-... meta-llama/llama-3-70b-instruct`\n' +
         '  Default model: openai/gpt-4o\n' +
         '  `!llm hermes <key> [model]`\n' +
-        '  Example: `!llm hermes sk-... tencent/hy4-flash:free`  (free tier)\n' +
+        '  Example: `!llm hermes sk-... upstage/solar-mini-4-5:free`  (free tier)\n' +
         '  Nous Portal proxies 200+ models — see portal.nousresearch.com/info\n\n' +
         'Your key is stored encrypted and used instead of the host key. DM `!llm-remove` to disconnect.\n' +
         'Tip: set a spending limit on the key with your provider.'
@@ -3686,9 +3683,52 @@ client.on(Events.GuildMemberAdd, (member) => {
   syncAccess(member, { fresh: true }).catch((err) => console.error('[access] join check failed:', err.message));
 });
 
-client.on(Events.MessageCreate, async (message) => {
+// ─── Access gate ──────────────────────────────────────────────────────────────
+// With DISCORD_ALLOWED_USERS set, nobody else gets a command, a DM reply or a
+// chat reply. They are still recipients and members: their server messages can
+// win a watcher, and !verify (which only checks the sender's own tokens, like
+// the check on join) still works. DISCORD_ALLOWED_ROLES is separate and checked
+// in handleMessage (servers only).
+
+const GUARD_CMD_RE = /^(?:<@!?\d+>\s*)?!guard(?:\s+(\S+))?\s*$/i;
+const VERIFY_CMD_RE = /^(?:<@!?\d+>\s*)?!verify\s*$/i;
+
+// Did this server message speak to this bot: a mention, a reply to it, a
+// message in an active channel, or one of the commands it answers anywhere?
+function addressesBot(message) {
+  const botId = message.client.user?.id;
+  const content = message.content ?? '';
+  return !!(botId && message.mentions?.users?.has(botId))
+    || (!!botId && message.mentions?.repliedUser?.id === botId)
+    || ACTIVE_CHANNELS.has(message.channelId)
+    || !!parseConfirmCommand(content, botId)
+    || GUARD_CMD_RE.test(content.trim())
+    || !!parseBalanceCommand(content, botId)
+    || KEY_IN_CHANNEL_RE.test(content);
+}
+
+async function refuseStranger(message) {
+  const dm = !message.guild;
+  if (!dm) {
+    // A key they posted shouldn't sit in the channel just because they were refused.
+    if (KEY_IN_CHANNEL_RE.test(message.content ?? '')) await message.delete().catch(() => {});
+    await checkWatchers(message).catch((err) => console.error('[watcher] error:', err));
+  }
+  if (accessGate.shouldTell(message.author.id, { dm, addressed: dm || addressesBot(message) })) {
+    await message.reply(ACCESS_REFUSAL).catch(() => {});
+  }
+}
+
+async function onMessageCreate(message) {
   if (message.author.bot) return;
   if (message.guild && !guildAllowed(message.guild.id)) return;
+  if (!accessGate.allows(message.author.id)) {
+    if (tokenAccess && VERIFY_CMD_RE.test(message.content.trim())) {
+      handleVerify(message).catch((err) => console.error('[access] verify error:', err));
+      return;
+    }
+    return refuseStranger(message);
+  }
   // !confirm / !cancel work in DMs and in any channel, mention or not. Codes
   // are bound to the requesting user, so nobody else can fire one.
   const confirmCmd = parseConfirmCommand(message.content, message.client.user?.id);
@@ -3698,7 +3738,7 @@ client.on(Events.MessageCreate, async (message) => {
   }
   // !guard works in DMs and channels, mention or not; it only ever changes the
   // sender's own setting.
-  const guardCmd = message.content.trim().match(/^(?:<@!?\d+>\s*)?!guard(?:\s+(\S+))?\s*$/i);
+  const guardCmd = message.content.trim().match(GUARD_CMD_RE);
   if (guardCmd) {
     const choice = parseSendGuard(guardCmd[1]);
     if (!choice) {
@@ -3722,7 +3762,7 @@ client.on(Events.MessageCreate, async (message) => {
     return;
   }
   // !verify works in DMs and channels, mention or not; it only checks the sender.
-  if (tokenAccess && /^(?:<@!?\d+>\s*)?!verify\s*$/i.test(message.content.trim())) {
+  if (tokenAccess && VERIFY_CMD_RE.test(message.content.trim())) {
     handleVerify(message).catch((err) => console.error('[access] verify error:', err));
     return;
   }
@@ -3747,7 +3787,9 @@ client.on(Events.MessageCreate, async (message) => {
   handleMessage(message).catch((err) =>
     console.error('[bot] unhandled error:', err)
   );
-});
+}
+
+client.on(Events.MessageCreate, onMessageCreate);
 
 // An 'error' event with no listener throws and takes the process down.
 client.on(Events.Error, (err) => console.error('[discord] client error:', err?.message ?? err));
