@@ -92,7 +92,7 @@ test('!balance on Solana: SOL first, tokens by symbol, zero balances hidden, fee
   ]);
   const out = formatBalance(bal, CHAINS.solana);
   const lines = out.split('\n');
-  assert.match(lines[0], /Your Connect wallet on Solana.*SoLwallet1111/);
+  assert.match(lines[0], /Your Agent wallet on Solana.*SoLwallet1111/);
   assert.equal(lines[1], '• 0.045576 SOL');
   assert.equal(lines[2], '• 672373.2473 Bonk');
   assert.equal(lines[3], '• 1.830694 USDC');
@@ -134,7 +134,7 @@ const dropSourceWith = (bal) => build(['dropSource'], {
 test('dropSource on Solana: a USDC send with no SOL is stopped before Connect is asked', async () => {
   const bal = solBal(0, [{ type: 'erc20', symbol: 'USDC', decimals: 6, balanceInWei: '5000000', tokenContract: USDC_SOL }]);
   const src = await dropSourceWith(bal)({ chainId: SOL_ID, tokenContract: USDC_SOL, amountInWeiPerRecipient: '1000000', recipients: [{}] }, 'k', 'k', { username: 'nan' });
-  assert.match(src.problem, /^⚠️ Not sent: @nan's Connect wallet on Solana has no SOL for the network fee/);
+  assert.match(src.problem, /^⚠️ Not sent: @nan's Agent wallet on Solana has no SOL for the network fee/);
 });
 
 test('dropSource on Solana: low SOL passes with a note; enough USDC check still comes first', async () => {

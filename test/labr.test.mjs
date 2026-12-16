@@ -64,14 +64,14 @@ test('#payouts receipt: full line when the paying wallet is known', () => {
   const { sent, activeGuild } = payoutsChannel();
   const { postPayoutLog } = build(['postPayoutLog'], { formatUnits, activeGuild, CHAIN_NAMES: { 8453: 'Base' }, console: quiet });
   postPayoutLog({
-    src: { decimals: 6, symbol: 'USDC', chain: 'Base', who: "@jules's Connect wallet", addr: '0xabc' },
+    src: { decimals: 6, symbol: 'USDC', chain: 'Base', who: "@jules's Agent wallet", addr: '0xabc' },
     input: { chainId: 8453, amountInWeiPerRecipient: '2500000', recipients: [{ type: 'discord', id: '1' }, { type: 'github', username: 'kenji-dev' }] },
     senderId: '9', explorerUrl: 'https://basescan.org/tx/0x1', transferHash: '0x1', via: 'scheduled',
   });
   assert.equal(sent.length, 1);
   const text = sent[0].content;
   assert.match(text, /<@9> paid <@1>, github:kenji-dev 2\.5 USDC each on Base \(scheduled\)/);
-  assert.match(text, /from @jules's Connect wallet `0xabc`/);
+  assert.match(text, /from @jules's Agent wallet `0xabc`/);
   assert.match(text, /https:\/\/basescan\.org\/tx\/0x1$/);
   assert.deepEqual(sent[0].allowedMentions, { parse: [] }, 'a receipt never pings anyone');
 });
@@ -96,7 +96,7 @@ function autoSend({ dropSource, hasKey = true } = {}) {
     console: quiet,
     getUserApiKey: () => (hasKey ? 'user-key' : null),
     client: { users: { fetch: async (id) => ({ id, username: 'jules' }) } },
-    dropSource: dropSource ?? (async () => ({ label: "@jules's Connect wallet (`0xabc…1234`) on Base", chain: 'Base', symbol: 'USDC', decimals: 6, addr: '0xabc', who: "@jules's Connect wallet" })),
+    dropSource: dropSource ?? (async () => ({ label: "@jules's Agent wallet (`0xabc…1234`) on Base", chain: 'Base', symbol: 'USDC', decimals: 6, addr: '0xabc', who: "@jules's Agent wallet" })),
     postPayoutLog: (x) => posts.push(x),
   });
   return { ...fns, posts };
@@ -107,7 +107,7 @@ const input = { chainId: 8453, amountInWeiPerRecipient: '1000000', recipients: [
 test('a later send posts one receipt and returns the "Paid from" line for the sender', async () => {
   const { logAutoSend, posts } = autoSend();
   const line = await logAutoSend({ input, keyToUse: 'user-key', senderId: '9', result: sentResult, via: 'scheduled' });
-  assert.equal(line, "\n-# Paid from: @jules's Connect wallet (`0xabc…1234`) on Base");
+  assert.equal(line, "\n-# Paid from: @jules's Agent wallet (`0xabc…1234`) on Base");
   assert.equal(posts.length, 1);
   assert.equal(posts[0].via, 'scheduled');
   assert.equal(posts[0].senderId, '9');
