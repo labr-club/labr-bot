@@ -32,7 +32,8 @@ Then it prints an invite link. Add the bot to your server, setup sees it join, a
 ## Using it
 
 - Mention the bot: `@Labr help`, `@Labr send 5 USDC to @mira`, `@Labr how trusted is @kai?`
-- Everyone pays from their own wallet: each member DMs the bot `!connect <their Connect API key>` once.
+- **First time? Send `!setup`.** The bot DMs you a checklist with a button for each key (Connect, an AI, Bankr): tap one, paste the key, done. No commands to learn.
+- Everyone pays from their own wallet: each member links their Connect key once (`!setup`, or DM `!connect <their Connect API key>`).
 - Create a `#payouts` channel and every payment is posted there.
 - A send the bot isn't sure about waits for `!confirm <code>`.
 - `!balance` DMs you what your Connect wallet holds on the default chain; `!balance solana` for another. On Solana it also shows whether there's enough SOL for fees (keep about 0.01 SOL).
