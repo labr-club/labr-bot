@@ -25,7 +25,7 @@ Setup asks for three keys and checks each one as you go:
 
 1. **Discord bot token.** At [discord.com/developers/applications](https://discord.com/developers/applications): New Application, then Bot, then Reset Token. Setup turns on the permissions the bot needs and finds your Discord user ID for you.
 2. **An AI key.** Pick a provider: Anthropic (recommended, Labr is tuned for Claude), OpenAI, Google Gemini or Nous Portal (has a free tier). Setup checks the key with a tiny real request, so a key without credit is caught before the bot starts.
-3. **Quidli Connect API key**, from [connect.quidli.xyz/payouts](https://connect.quidli.xyz/payouts): tap **Enable API access** to get your key, turn on **Enable payouts**, and add what you'll pay out, plus gas, to your **Agent wallet** (setup shows its address). Setup also asks for your default chain: any chain Connect sends on. Base is the only one with sponsored gas; on the others, keep some of the chain's gas token in the wallet (SOL, ETH, POL...). People can still name any chain in a request.
+3. **Quidli Connect API key**, from [connect.quidli.xyz/agents](https://connect.quidli.xyz/agents): tap **Enable API access** to get your key, turn on **Payments**, and add what you'll pay out, plus gas, to your **Agent wallet** (setup shows its address). Setup also asks for your default chain: any chain Connect sends on. Base is the only one with sponsored gas; on the others, keep some of the chain's gas token in the wallet (SOL, ETH, POL...). People can still name any chain in a request.
 
 Then it prints an invite link. Add the bot to your server, setup sees it join, and starts Labr. Your keys stay in `.env` on your machine.
 
