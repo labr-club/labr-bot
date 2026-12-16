@@ -19,6 +19,7 @@ import {
   GatewayIntentBits,
   Partials,
   Events,
+  PermissionFlagsBits,
 } from 'discord.js';
 import {
   isPdfAttachment, fetchPdf, extractPdfText, hasNoTextLayer, formatDocumentBlock, historyHasDocument,
@@ -36,9 +37,12 @@ import { parseAccessConfig, createErc20Reader, createTokenAccess, createDailyCou
 import { createWorldGate, loadWorldConfig } from './world-id.js';
 import { createPayoutApprover, formatPayoutResult } from './payout-approval.js';
 import { appendFileSync, readFileSync } from 'node:fs';
-import { createMcpRegistry, MCP_CONFIRM_TOOLS, formatToolRecord } from './connect-mcp.js';
+import { createMcpRegistry, createToolSchemaSync, trustBatchOutcome, MCP_CONFIRM_TOOLS, formatToolRecord } from './connect-mcp.js';
 import { createShutdown } from './shutdown.js';
-import { createSecretBox } from './secrets.js';
+import { createAutoUpdater, supervised } from './self-update.js';
+import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
+import { createSecretBox, encryptPlaintextKeys, NO_MASTER_KEY_REPLY, HOST_ACCESS_NOTE } from './secrets.js';
 import { parseDefaultChain, defaultChainPrompt, defaultChainWarning, SOLANA_CHAIN_ID } from './default-chain.js';
 import { createRepeatGuard } from './repeat-guard.js';
 import { formatUnits, solanaFeeCheck, solanaFailHint, parseBalanceCommand, balanceChain, formatBalance } from './wallet-balance.js';
@@ -101,6 +105,12 @@ const {
   // HOST_KEY_ALLOWED_ROLES, or connect their own key for the provider in use.
   HOST_KEY_ALLOWED_USERS = '',
   HOST_KEY_ALLOWED_ROLES = '',
+  // Updates to new releases (vX.Y.Z tags): 'true' installs them (default),
+  // 'notify' only tells the owner, 'false' does nothing. See README, "Updating".
+  AUTO_UPDATE = 'true',
+  // The server whose members the bot serves. Optional with one server
+  // (DISCORD_ALLOWED_GUILDS already keeps the bot out of others).
+  HOME_GUILD_ID = '',
 } = process.env;
 
 // Nous Portal is OpenAI-compatible — reuses runOpenAILoop with a custom baseURL,
@@ -109,7 +119,6 @@ const {
 // per explicit request, so tool-call behavior may be less reliable than Claude/GPT/Gemini.
 const NOUS_API_BASE_URL = 'https://inference-api.nousresearch.com/v1';
 
-const REQUIRE_USER_LLM = REQUIRE_USER_LLM_KEY === 'true';
 
 // A missing key stops the bot with one line that says what to do, not a stack trace.
 {
@@ -248,7 +257,7 @@ You are DiscoCentaur, a Discord bot that sends crypto tokens to people using Qui
 
 ## Sending tokens (connect_drop)
 - Pass people straight to connect_drop as recipients — Connect resolves them to the right wallet for the chain and creates one if they don't have one yet. You don't need connect_lookup first. If the result still says "processing", Connect is setting up the recipient's wallet and nothing was sent: tell the user to ask again in a minute.
-- Email, phone, Twitter/X, and Farcaster recipients: connect_lookup auto-generates a wallet for them even if they've never used Quidli before — it works for ANY real, existing account on these platforms, not just ones already linked to Quidli. The first call often returns status "processing" — call connect_lookup again with the same identical payload (wait ~2s between tries, up to 5 tries) until it returns "completed". Each retry is a real tool round, so do not exceed 5. This is expected and means a wallet is being created; do not give up early.
+- Which platforms a recipient can be on, and how to write each one (id or username), is in the connect_drop and connect_lookup tool descriptions — read them there; they are kept current and this prompt is not. connect_lookup can create a wallet for someone who has never used Quidli. The first call often returns status "processing" — call connect_lookup again with the same identical payload (wait ~2s between tries, up to 5 tries) until it returns "completed". Each retry is a real tool round, so do not exceed 5. This is expected and means a wallet is being created; do not give up early.
 - Telegram recipients are different: Telegram's platform does not allow looking up an arbitrary @username unless that person has already interacted with a bot, or Quidli already has their numeric Telegram ID some other way. This means a raw Telegram @username with no prior bot interaction will fail immediately (status "completed" with them in "failed") even if it's a real, famous account — this is NOT something retrying will fix. If you have the person's numeric Telegram ID (e.g. from message context in this chat, or via connect_lookup_exposed), use that instead of their username — it resolves reliably.
 - USDC on Base: chainId=8453, tokenContract=0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913, 1 USDC = 1000000 amountInWeiPerRecipient (6 decimals).
 - If the user names no chain, use the default chain (see "Default chain for this server" below). If the user names any other chain, call connect_get_chains first and use the chainId whose name matches what they said. Never guess a chain ID and never substitute a similar-sounding chain; if nothing matches, say so.
@@ -256,22 +265,17 @@ You are DiscoCentaur, a Discord bot that sends crypto tokens to people using Qui
 - If a send repeats one that just went through (same person, amount and token), don't ask whether to send again: call connect_drop as asked. The bot holds a repeat itself and posts the details with a !confirm code, so the user confirms once. Just say it's waiting for their confirmation.
 - Never reuse a token contract address across chains. The USDC address on Base is not USDC anywhere else.
 - After success, show the explorer link the drop tool returns (explorerUrl). Do not construct one yourself — it differs per chain, and a link you invent will be stripped before the user sees it.
-- If a Telegram username genuinely can't be resolved (no numeric ID available), tell the user exactly that — ask if they have the person's numeric Telegram ID, or offer to send via email/phone/Twitter/Farcaster instead if available, or have the person connect at https://connect.quid.li (the ONLY correct URL — never invent or guess a different domain).
+- If a Telegram username genuinely can't be resolved (no numeric ID available), tell the user exactly that — ask if they have the person's numeric Telegram ID, or offer to send to another of their accounts on a platform connect_drop accepts, or have the person connect at https://connect.quid.li (the ONLY correct URL — never invent or guess a different domain).
 - Use EXACTLY one of "id" or "username" per recipient, never both.
 
 ## Looking up wallets (connect_lookup)
-Call connect_lookup when the user asks for a wallet address. It is not needed before connect_drop. It returns the full response — status, results, and failed — so when some recipients land in "failed", say which ones by name rather than reporting a blanket failure. For email/phone/Twitter/Farcaster, keep retrying while status is "processing" — it's actively generating a wallet, and will succeed even for people who've never used Quidli. For Telegram usernames, an immediate "completed" + "failed" response is final unless you have their numeric ID instead.
+Call connect_lookup when the user asks for a wallet address. It is not needed before connect_drop. It returns the full response — status, results, and failed — so when some recipients land in "failed", say which ones by name rather than reporting a blanket failure. Keep retrying while status is "processing" — it's actively generating a wallet, and will succeed even for people who've never used Quidli. For Telegram usernames, an immediate "completed" + "failed" response is final unless you have their numeric ID instead.
 
-Supported identity types: discord, farcaster, twitter, telegram, email, github, linkedin, phone.
 
 When a lookup fails, work through ALL available identifiers before giving up:
 1. If a Discord mention is in the message, use the recipient written next to it, exactly: { "type": "discord", "id": "<DISCORD_ID>" }. Never send to a Discord display name — Connect cannot resolve names.
-2. If a Farcaster handle is mentioned (e.g. @name.eth or /name), try { type: "farcaster", username: "<handle>" }
-3. If a Twitter/X handle is mentioned, try { type: "twitter", username: "<handle>" }
-4. If a Telegram username is mentioned, try { type: "telegram", username: "<handle>" }
-5. If an email is mentioned, try { type: "email", id: "<email>" }
-6. If a GitHub username is mentioned, try { type: "github", username: "<handle>" }
-7. If none of the above work, ask the user which other social handles the person has (Farcaster, Twitter, email, etc.) and try those.
+2. Then try every other identifier the user gave for the person (a Farcaster, X, Telegram, GitHub or Bluesky handle, an email, …), one at a time, written the way the connect_lookup description says for that platform.
+3. If none of them work, ask the user which other accounts the person has and try those.
 Only after exhausting all available identifiers, tell the user the person isn't in the Quidli registry yet.
 
 The same multi-identity fallback applies to connect_drop and connect_scores_batch — always try the most specific identifier first, then fall back through others.
@@ -281,7 +285,7 @@ Use connect_lookup_exposed when someone asks what accounts a person has linked, 
 - If you have a Discord username but no numeric ID, call connect_lookup_exposed with { type: "discord", username: "<handle>" } to get their numeric ID, then use that for drops.
 
 ## Who the user is (connect_me)
-connect_me returns the profile, scores and linked accounts of whoever's key is being used — so it answers "who am I" and "which account am I acting for". It needs the asker's own Connect key. Only accounts the user has chosen to make public are returned; never speculate about ones that aren't there.
+connect_me returns the profile, scores and linked accounts of whoever's key is being used — so it answers "who am I" and "which account am I acting for". It needs the asker's own Connect key. Only accounts the user has chosen to make public are listed. privateAccounts says how many more are linked but private (in a DM, also which platforms): never tell the user an account isn't linked unless privateAccounts is absent; if it might be one of the private ones, say it isn't public.
 
 ## Identity summary ("tell me about myself", "who am I?")
 When someone asks about themselves — "tell me about myself", "who am I?", "what do you know about me?", "summarize my profile", "based on my socials" — do ALL of the following:
@@ -323,7 +327,7 @@ Every swap, buy or sell goes through bankr_swap_and_drop — including "swap 5 U
 - Key commands (!bankr) are handled by the bot directly and are never shown to you, so you can't see whether a key was sent. Never ask anyone to paste a key into the conversation, and never suggest posting a key in a server channel — keys go in a DM to the bot only. If the user says they linked it, just call the Bankr tool — its result says whether a key is linked. A bare !bankr in DM shows the user their link status.
 Bankr is a separate crypto agent with its own wallet per user. Use bankr_agent for market questions (token prices, research, contract addresses) and the user's Bankr wallet balance. It needs the user's own Bankr key (DM !bankr <key>); if it says none is linked, tell them how.
 - Quidli Connect (connect_drop) and Bankr are separate wallets. "My balance" means Connect unless the user says Bankr.
-- Swaps never go through bankr_agent — use bankr_swap_and_drop. For PAYING people, prefer connect_drop: Connect reaches anyone (email, Discord, GitHub, Telegram, X, Farcaster) and creates a wallet if needed. Bankr can only pay recipients who already have a Bankr account and fails otherwise. Use Bankr for a transfer only when the user asks for Bankr explicitly or gives a wallet address and wants it sent from their Bankr wallet.
+- Swaps never go through bankr_agent — use bankr_swap_and_drop. For PAYING people, prefer connect_drop: Connect reaches anyone on the platforms connect_drop lists and creates a wallet if needed. Bankr can only pay recipients who already have a Bankr account and fails otherwise. Use Bankr for a transfer only when the user asks for Bankr explicitly or gives a wallet address and wants it sent from their Bankr wallet.
 - To swap and then send the result to people, use bankr_swap_and_drop instead of chaining tools yourself.
 - One clear instruction per call with explicit amounts, token and chain. Bankr has a $0.05 minimum transfer.
 - If the result status is still_running, the job may still execute: say so and do NOT call bankr_agent again for the same thing.
@@ -367,17 +371,27 @@ If a tool call returns an error or empty result:
 // ─── Encryption helpers ───────────────────────────────────────────────────────
 
 // AES-256-GCM encryption using MASTER_ENCRYPTION_KEY from .env.
-// If no key is set, values are stored in plaintext (with a warning on startup).
+// If no key is set, users can't link keys at all (see NO_MASTER_KEY_REPLY).
 // See secrets.js. A stored key that can't be decrypted comes back as null
 // ("no key") with a log line, never as ciphertext sent upstream as a key.
 const secretBox = createSecretBox(MASTER_ENCRYPTION_KEY);
 const encKey = secretBox.enabled;
-const encrypt = (plaintext) => secretBox.encrypt(plaintext);
+// User keys are never saved unencrypted: every command that stores one checks
+// encKey first and replies NO_MASTER_KEY_REPLY. This throw backs that up.
+const encrypt = (plaintext) => {
+  if (!encKey) throw new Error('refusing to store a key: MASTER_ENCRYPTION_KEY is not set');
+  return secretBox.encrypt(plaintext);
+};
 const decrypt = (stored) => secretBox.decrypt(stored);
 
 // ─── Per-user key store ───────────────────────────────────────────────────────
 
 const db = new DatabaseSync('./users.db');
+// Wait for a lock rather than failing (a second process on the same file), and
+// zero the bytes of overwritten or deleted values so an old key or a !revoke'd
+// one doesn't linger in the file.
+db.exec('PRAGMA busy_timeout = 5000');
+db.exec('PRAGMA secure_delete = ON');
 db.exec(`CREATE TABLE IF NOT EXISTS user_keys (
   discord_id      TEXT PRIMARY KEY,
   api_key         TEXT NOT NULL,
@@ -493,6 +507,25 @@ function deleteUserApiKey(discordId) {
 // controls a wallet that can trade, so it is never shared across users.
 try { db.exec(`ALTER TABLE user_keys ADD COLUMN bankr_api_key TEXT`); } catch { }
 
+// Keys saved before MASTER_ENCRYPTION_KEY was set are still plaintext; encrypt
+// them now rather than waiting for each user to link again.
+if (encKey) {
+  // A failure here must not stop the bot: the keys stay readable as before and
+  // the next start tries again.
+  try {
+    const fixed = encryptPlaintextKeys(db, secretBox, [
+      { table: 'user_keys', column: 'api_key' },
+      { table: 'user_keys', column: 'bankr_api_key' },
+      { table: 'user_keys', column: 'minds_api_key' },
+      { table: 'user_keys', column: 'llm_api_key' },
+      { table: 'user_llm_keys', column: 'api_key' },
+    ]);
+    if (fixed) console.log(`[keys] encrypted ${fixed} key(s) that were stored before MASTER_ENCRYPTION_KEY was set`);
+  } catch (err) {
+    console.error(`[keys] ⚠️  could not encrypt older plaintext keys (${err.message}); will retry on next start`);
+  }
+}
+
 function getUserBankrKey(userId) {
   const row = db.prepare('SELECT bankr_api_key FROM user_keys WHERE discord_id = ?').get(String(userId));
   return row?.bankr_api_key ? decrypt(row.bankr_api_key) : null;
@@ -532,14 +565,14 @@ function setUserLlmModel(discordId, provider, model) {
   db.prepare('UPDATE user_llm_keys SET model = ? WHERE user_id = ? AND provider = ?').run(model, discordId, provider);
 }
 
+// Returns how many keys were removed.
 function deleteUserLlmKey(discordId, provider) {
-  if (provider) {
-    db.prepare('DELETE FROM user_llm_keys WHERE user_id = ? AND provider = ?').run(discordId, provider);
-  } else {
-    db.prepare('DELETE FROM user_llm_keys WHERE user_id = ?').run(discordId);
-  }
+  const r = provider
+    ? db.prepare('DELETE FROM user_llm_keys WHERE user_id = ? AND provider = ?').run(discordId, provider)
+    : db.prepare('DELETE FROM user_llm_keys WHERE user_id = ?').run(discordId);
   // Clear legacy columns so the migration doesn't resurrect removed keys
-  db.prepare('UPDATE user_keys SET llm_provider = NULL, llm_api_key = NULL, llm_model = NULL WHERE discord_id = ?').run(discordId);
+  const legacy = db.prepare('UPDATE user_keys SET llm_provider = NULL, llm_api_key = NULL, llm_model = NULL WHERE discord_id = ? AND llm_api_key IS NOT NULL').run(discordId);
+  return Number(r.changes) + Number(legacy.changes);
 }
 
 // ─── Scheduled drops ─────────────────────────────────────────────────────────
@@ -787,6 +820,19 @@ async function ensureMembersFetched() {
   }
 }
 
+// Server tools (role members, presence, message search, presence-based drops)
+// only cover the bot's home server and only answer people in it. Without this,
+// anyone who added the bot to another server, or DMed it from outside, could
+// list this server's members and see who posts in channels hidden from them.
+async function requireHomeMember(senderId, currentChannelId) {
+  if (!activeGuild) throw new Error('Guild not available');
+  const here = currentChannelId ? await client.channels.fetch(String(currentChannelId)).catch(() => null) : null;
+  if (here?.guildId && here.guildId !== activeGuild.id) throw new Error('Server tools only work in the bot\'s home server.');
+  const member = await activeGuild.members.fetch(String(senderId)).catch(() => null);
+  if (!member) throw new Error('Only members of the bot\'s home server can use this.');
+  return member;
+}
+
 async function getDiscordRoleMembers(roleQuery, excludeIds = []) {
   await ensureMembersFetched();
   // Match by ID or name (case-insensitive)
@@ -807,13 +853,19 @@ async function getDiscordRoleMembers(roleQuery, excludeIds = []) {
 
 // ─── Discord message search ───────────────────────────────────────────────────
 
-async function searchDiscordMessages({ query, channelId, withinMinutes = 60, excludeIds = [], currentChannelId }) {
+async function searchDiscordMessages({ query, channelId, withinMinutes = 60, excludeIds = [], currentChannelId, requester }) {
   const targetChannelId = channelId || currentChannelId;
   if (!targetChannelId) throw new Error('No channel ID available');
 
   const channel = await client.channels.fetch(targetChannelId).catch(() => null);
   if (!channel) throw new Error(`Channel ${targetChannelId} not found or not accessible`);
   if (!channel.isTextBased()) throw new Error('Channel is not a text channel');
+  // Only channels of the home server that the person asking can read themselves.
+  if (channel.guildId !== activeGuild?.id) throw new Error('That channel isn\'t in this server.');
+  const perms = requester ? channel.permissionsFor(requester) : null;
+  if (!perms?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory])) {
+    throw new Error('You can\'t read that channel, so I won\'t search it for you.');
+  }
 
   const since = Date.now() - withinMinutes * 60 * 1000;
   const excluded = new Set(excludeIds);
@@ -919,12 +971,15 @@ function quidliDrop(args, apiKey) {
 // Scheduled and conditional drops, watchers, claims and swap-and-send send
 // through Connect's MCP connect_drop. Recipients go as given; Connect resolves
 // them for the chain.
-async function quidliDropOnce({ recipients, amountInWeiPerRecipient, chainId = DEFAULT_CHAIN_ID, tokenContract }, apiKey = QUIDLI_API_KEY) {
+// Every connect_drop field the stored arguments carry is forwarded (trustFilter,
+// tokenStandard, …), limited to the fields Connect currently accepts.
+async function quidliDropOnce(args, apiKey = QUIDLI_API_KEY) {
   if (!apiKey) {
     throw new Error('No Quidli API key available for this drop. Link your Connect key, or ask the bot owner to configure a host key.');
   }
+  const chainId = args?.chainId ?? DEFAULT_CHAIN_ID;
   const body = JSON.parse(await mcpCallTool('connect_drop', {
-    idempotencyKey: crypto.randomUUID(), chainId, tokenContract, amountInWeiPerRecipient, recipients,
+    ...toolSchemaSync.pick(args), chainId, idempotencyKey: crypto.randomUUID(),
   }, apiKey));
   return { ...body, explorerUrl: explorerTxUrl(chainId, body?.transferHash) };
 }
@@ -935,15 +990,14 @@ async function quidliDropOnce({ recipients, amountInWeiPerRecipient, chainId = D
 
 // ─── Claude tools ─────────────────────────────────────────────────────────────
 
+// Placeholder until Connect's tool list arrives: the real recipient schema
+// (which platforms, which fields) is copied from connect_drop
+// at startup and on every refresh — see toolSchemaSync. Never list platforms here.
 const RECIPIENT_SCHEMA = {
   type: 'object',
   properties: {
-    type: {
-      type: 'string',
-      enum: ['discord', 'email', 'phone', 'twitter', 'telegram', 'farcaster', 'github', 'linkedin', 'slack', 'wallet'],
-      description: 'The social platform type, or "wallet" with id set to an EVM address',
-    },
-    id: { type: 'string', description: 'Numeric user ID on that platform. Use EITHER id OR username, never both.' },
+    type: { type: 'string', description: 'A platform connect_drop accepts, or "wallet".' },
+    id: { type: 'string', description: 'ID on that platform. Use EITHER id OR username, never both.' },
     username: { type: 'string', description: 'Handle/username on that platform. Use EITHER id OR username, never both.' },
   },
   required: ['type'],
@@ -998,11 +1052,24 @@ async function mcpRpc(method, params, apiKey, timeoutMs = 20000) {
 // marked private (exposed: false), their phone number and their email. In a group
 // chat the model would happily read those out. Only pass on what the user chose to
 // expose. Fails closed: if the shape changes, withhold rather than leak.
-function redactConnectMe(text) {
+//
+// The model is still told that private accounts exist, or it reads their absence
+// as "not linked" (it told the owner he had no Bluesky when it was linked but
+// private, 2026-12-16). Elsewhere only the count; in a private chat with the key
+// owner, the platform names too — never handles, numbers or addresses.
+function redactConnectMe(text, { privateChat = false } = {}) {
   try {
     const data = JSON.parse(text);
     if (Array.isArray(data?.accounts)) {
+      const hidden = data.accounts.filter((a) => a?.exposed !== true);
       data.accounts = data.accounts.filter((a) => a?.exposed === true);
+      if (hidden.length) {
+        const platforms = [...new Set(hidden.map((a) => String(a?.platform ?? 'unknown')))];
+        data.privateAccounts = privateChat ? { count: hidden.length, platforms } : { count: hidden.length };
+        data.note = privateChat
+          ? `The user also has ${hidden.length} private linked account(s) on: ${platforms.join(', ')}. They are linked but not public; their handles are not shown. Never say one of these platforms is not linked.`
+          : `The user also has ${hidden.length} private linked account(s), not shown here. Never say an account is not linked: say it isn't public, and that they can ask in a DM or check connect.quid.li.`;
+      }
     }
     return JSON.stringify(data, null, 2);
   } catch {
@@ -1088,7 +1155,7 @@ const tools = [
   // MCP server as connect_lookup, discovered at startup. See registerMcpTools().
   {
     name: TRUST_BATCH_TOOL,
-    description: `Trust several people at once — a list, a role, "everyone here" — behind ONE confirmation. Use this instead of calling connect_trust_create once per person whenever more than one person is involved. Each person still gets their own onchain attestation on Base. The user confirms the whole list with a single !confirm code; nothing is written before that. At most ${TRUST_BATCH_MAX} people per call. For a role, get its members with discord_get_role_members first and use each member's Discord ID.`,
+    description: `Trust several people at once — a list, a role, "everyone here" — behind ONE confirmation. Use this instead of calling connect_trust_create once per person whenever more than one person is involved. All of them are attested in a single transaction on Base. The user confirms the whole list with a single !confirm code; nothing is written before that. At most ${TRUST_BATCH_MAX} people per call. For a role, get its members with discord_get_role_members first and use each member's Discord ID.`,
     input_schema: {
       type: 'object',
       properties: {
@@ -1098,7 +1165,7 @@ const tools = [
           items: {
             type: 'object',
             properties: {
-              type: { type: 'string', enum: ['email', 'phone', 'telegram', 'discord', 'farcaster', 'twitter', 'github', 'linkedin', 'slack', 'wallet', 'username'] },
+              type: { type: 'string', description: 'A platform connect_trust_create accepts, "wallet" or "username".' },
               id: { type: 'string' },
               username: { type: 'string' },
             },
@@ -1302,7 +1369,22 @@ const tools = [
   },
 ];
 
-const mcpRegistry = createMcpRegistry({ tools, listTools: () => mcpRpc('tools/list', {}, QUIDLI_API_KEY) });
+// The bot's own tools that end in a Connect call take their recipient types and
+// send options from Connect's live schema (see createToolSchemaSync).
+// recipients stay optional where presenceFilter can pick them instead.
+const toolSchemaSync = createToolSchemaSync({
+  tools,
+  links: [
+    { tool: 'schedule_drop', from: 'connect_drop', optional: ['recipients'] },
+    { tool: 'conditional_drop', from: 'connect_drop', optional: ['recipients'] },
+    // The bot picks these recipients itself, so it can't add the per-recipient
+    // tokenId an NFT send needs.
+    { tool: 'create_watcher', from: 'connect_drop', omit: ['recipients', 'tokenStandard'], require: ['amountInWeiPerRecipient'] },
+    { tool: 'bankr_swap_and_drop', from: 'connect_drop', only: ['recipients'], optional: ['recipients'] },
+    { tool: TRUST_BATCH_TOOL, from: 'connect_trust_create', only: ['to'], rename: { to: 'targets' } },
+  ],
+});
+const mcpRegistry = createMcpRegistry({ tools, listTools: () => mcpRpc('tools/list', {}, QUIDLI_API_KEY), onChange: toolSchemaSync.sync });
 const mcpToolNames = mcpRegistry.names;
 
 function registerMcpTools() {
@@ -1845,33 +1927,20 @@ async function runTool(name, input, {
       heldNotices?.push(describeHeldAction({ code: held.code, tool: name, input }));
       return heldToolResult(held.code, name);
     }
-    // Confirmed: one attestation per person, one at a time, so a failure part
-    // way through leaves a clear record of who was and wasn't trusted.
-    const results = [];
-    for (const to of input.targets) {
-      try {
-        const out = String(await mcpCallTool('connect_trust_create', {
-          to, level: Number(input.level),
-          ...(input.context ? { context: String(input.context) } : {}),
-          ...(input.expiresIn ? { expiresIn: Number(input.expiresIn) } : {}),
-        }, keyToUse));
-        const status = Number(out.match(/"httpStatus":\s*(\d+)/)?.[1] ?? 200);
-        results.push(status < 400 ? { to, ok: true } : { to, ok: false, error: out.slice(0, 200) });
-      } catch (err) {
-        results.push({ to, ok: false, error: String(err?.message ?? err).slice(0, 200) });
-      }
+    // Confirmed: Connect attests the whole list in one transaction.
+    let out;
+    try {
+      out = String(await mcpCallTool('connect_trust_create', {
+        to: input.targets, level: Number(input.level),
+        ...(input.context ? { context: String(input.context) } : {}),
+        ...(input.expiresIn ? { expiresIn: Number(input.expiresIn) } : {}),
+      }, keyToUse));
+    } catch (err) {
+      out = JSON.stringify({ httpStatus: 500, error: String(err?.message ?? err) });
     }
-    const ok = results.filter((r) => r.ok);
-    const failed = results.filter((r) => !r.ok);
-    const who = (t) => `${t.type}:${t.id ?? t.username}`;
-    console.log(`[trust_many] ${ok.length}/${results.length} ok sender=${senderId}`);
-    return JSON.stringify({
-      success: failed.length === 0,
-      trusted: ok.length,
-      total: results.length,
-      failed: failed.map((r) => ({ to: who(r.to), error: r.error })),
-      message: `Trusted ${ok.length} of ${results.length}` + (failed.length ? `. Failed: ${failed.map((r) => who(r.to)).join(', ')}` : '.'),
-    });
+    const outcome = trustBatchOutcome(input.targets, out);
+    console.log(`[trust_many] ${outcome.trusted ?? '?'}/${outcome.total} ok sender=${senderId}`);
+    return JSON.stringify(outcome);
   }
 
   if (MCP_CONFIRM_TOOLS.has(name) && mcpToolNames.has(name) && !confirmed) {
@@ -1944,7 +2013,7 @@ async function runTool(name, input, {
           result: mcpOut,
         });
       }
-      return name === 'connect_me' ? redactConnectMe(mcpOut) : mcpOut;
+      return name === 'connect_me' ? redactConnectMe(mcpOut, { privateChat: !!isPrivateChat }) : mcpOut;
     } catch (err) {
       // A thrown drop may still have landed; say so next turn rather than nothing.
       if (name === 'connect_drop' && !confirmed) heldOutcomeRecords.push(contextId ?? currentChannelId, formatToolRecord(name, input, { error: err.message }));
@@ -2112,6 +2181,7 @@ async function runTool(name, input, {
       return JSON.stringify({ error: 'No Quidli API key connected. Sent a DM with setup instructions.' });
     }
     if (!anthropic) return JSON.stringify({ error: 'Conditional drops need ANTHROPIC_API_KEY on this bot: the condition is checked by Claude. Nothing was scheduled.' });
+    if (input.presenceFilter) await requireHomeMember(senderId, currentChannelId);
     const { condition, checkAt, ...dropParams } = input;
     const checkAtMs = new Date(checkAt).getTime();
     if (isNaN(checkAtMs)) return JSON.stringify({ error: 'Invalid checkAt timestamp. Provide an ISO 8601 UTC string, e.g. "2026-06-27T22:30:00Z".' });
@@ -2137,7 +2207,8 @@ async function runTool(name, input, {
       return JSON.stringify({ error: 'No Quidli API key connected. Sent a DM with setup instructions.' });
     }
     const watcherId = crypto.randomUUID();
-    const dropInput = { amountInWeiPerRecipient: input.amountInWeiPerRecipient, tokenContract: input.tokenContract, chainId: input.chainId ?? DEFAULT_CHAIN_ID };
+    const { triggerPhrase: _t, channelId: _c, maxWinners: _m, recipients: _r, tokenStandard: _s, ...dropOptions } = input;
+    const dropInput = { ...dropOptions, chainId: input.chainId ?? DEFAULT_CHAIN_ID };
     db.prepare('INSERT INTO watchers (id, sender_id, channel_id, trigger_phrase, drop_input, max_winners) VALUES (?, ?, ?, ?, ?, ?)')
       .run(watcherId, senderId, input.channelId ?? currentChannelId, input.triggerPhrase, JSON.stringify(dropInput), input.maxWinners ?? 1);
     return JSON.stringify({ success: true, watcherId, message: `Watching for "${input.triggerPhrase}" in this channel. First person to type it gets the drop.` });
@@ -2157,12 +2228,14 @@ async function runTool(name, input, {
     // Always exclude the sender and the bot, regardless of what Claude passes
     const alwaysExclude = [senderId, botId].filter(Boolean);
     const excludeIds = [...new Set([...(input.excludeIds ?? []), ...alwaysExclude])];
+    await requireHomeMember(senderId, currentChannelId);
     const members = await getDiscordRoleMembers(input.roleName, excludeIds);
     return JSON.stringify(members, null, 2);
   }
   if (name === 'discord_get_members_by_status') {
     const alwaysExclude = [senderId, botId].filter(Boolean);
     const excludeIds = [...new Set([...(input.excludeIds ?? []), ...alwaysExclude])];
+    await requireHomeMember(senderId, currentChannelId);
     const members = await getMembersByStatus(input.statuses, input.roleId, excludeIds);
     return JSON.stringify(members, null, 2);
   }
@@ -2219,6 +2292,7 @@ async function runTool(name, input, {
       }
       return JSON.stringify({ error: 'User has no Quidli API key connected. Sent them a DM with setup instructions.' });
     }
+    if (input.presenceFilter) await requireHomeMember(senderId, currentChannelId);
     const { delayMinutes, ...dropInput } = input;
     const executeAt = Math.floor((Date.now() + delayMinutes * 60 * 1000) / 1000); // unix seconds
     const jobId = crypto.randomUUID();
@@ -2236,7 +2310,8 @@ async function runTool(name, input, {
   if (name === 'discord_search_messages') {
     const alwaysExclude = [senderId, botId].filter(Boolean);
     const excludeIds = [...new Set([...(input.excludeIds ?? []), ...alwaysExclude])];
-    const results = await searchDiscordMessages({ ...input, excludeIds, currentChannelId });
+    const requester = await requireHomeMember(senderId, currentChannelId);
+    const results = await searchDiscordMessages({ ...input, excludeIds, currentChannelId, requester });
     return JSON.stringify(results, null, 2);
   }
   throw new Error(`Unknown tool: ${name}`);
@@ -3016,9 +3091,12 @@ async function handleMessage(message) {
       });
       modelLabel = hermesModel;
     } else {
-      // anthropic (default). BYOLLM users without an Anthropic key but with an
-      // OpenRouter key get Claude routed through OpenRouter on their own credits.
-      if (REQUIRE_USER_LLM && !isOwner && !anthKey && orKey) {
+      // anthropic (default). Someone who may not use the host's key, with no
+      // Anthropic key of their own but an OpenRouter one, gets Claude through
+      // OpenRouter on their own credits. The host-key gate above lets them through
+      // on the OpenRouter key alone, so this must not depend on REQUIRE_USER_LLM_KEY:
+      // it did, and with that unset they ran on the host's ANTHROPIC_API_KEY.
+      if (!anthKey && orKey && !mayUseHostKey(message.author.id, message.author.username, message.member)) {
         accumulated = await runOpenAILoop(contextId, contextualText, editor, toolCtx, orKey.apiKey, {
           baseURL: 'https://openrouter.ai/api/v1',
           model: OPENROUTER_CLAUDE_SLUG,
@@ -3069,8 +3147,30 @@ async function handleMessage(message) {
 
 // ─── DM command handler ───────────────────────────────────────────────────────
 
+const KEY_IN_CHANNEL_RE = /(?:^|\s)!(bankr|connect|llm|minds)(?![-\w])[\s:=]+(?:[a-z]+\s+)?[`<'"]*[A-Za-z0-9_\-.]{16,}/i;
+
+// Discord doesn't let bots delete a user's messages in a DM, so the key would
+// sit in their history. Say so on every reply to a message that carried one.
+const DM_KEY_NOTE = '\n\n🧹 Discord won\'t let me delete your message here. Please delete it yourself so the key isn\'t left in this DM.';
+const refuseUnencrypted = (message) => message.reply(NO_MASTER_KEY_REPLY + DM_KEY_NOTE).catch(() => {});
+
+// Key commands in a DM, matched however they're typed: any case, and any
+// whitespace, ':' or '=' after the name ("!Connect KEY", "!connect\nKEY",
+// "!LLM openai sk-…"). Anything that didn't match used to fall through to the
+// model, sending the key to the AI provider and into chat history.
+const DM_KEY_COMMAND_RE = /^!(connect|minds|llm-remove|llm)(?![-\w])[\s:=]*([\s\S]*)$/i;
+
+/** "!Connect\n  KEY" → "!connect KEY": the form the DM handlers below expect. Pure. */
+function normalizeDmCommand(text) {
+  const raw = String(text ?? '').trim();
+  const m = raw.match(DM_KEY_COMMAND_RE);
+  if (!m) return raw;
+  const rest = m[2].trim().replace(/\s+/g, ' ');
+  return `!${m[1].toLowerCase()} ${rest}`.trimEnd() + (rest ? '' : ' ');
+}
+
 async function handleDM(message) {
-  const content = message.content.trim();
+  const content = normalizeDmCommand(message.content);
 
   if (content.startsWith('!connect ')) {
     const apiKey = content.slice('!connect '.length).trim();
@@ -3078,11 +3178,14 @@ async function handleDM(message) {
       await message.reply('Please provide your API key: `!connect <your-api-key>`');
       return;
     }
+    if (!encKey) return refuseUnencrypted(message);
     setUserApiKey(message.author.id, apiKey);
     await message.reply(
       '✅ Connected! Drops will now use your Smart Send wallet.\n\n' +
-      '⚠️ Your API key is stored encrypted and only has access to your Smart Send balance — not your main wallet. ' +
-      'Keep only amounts you\'re comfortable with for sending. DM `!revoke` anytime to disconnect.'
+      '⚠️ Your API key only has access to your Smart Send balance — not your main wallet. ' +
+      'Keep only amounts you\'re comfortable with for sending. DM `!revoke` anytime to disconnect, ' +
+      'and you can revoke the key itself at connect.quid.li.\n\n' +
+      HOST_ACCESS_NOTE + DM_KEY_NOTE
     );
     // First setup: ask once. Someone reconnecting keeps what they chose.
     if (!getSendGuard(message.author.id)) {
@@ -3112,11 +3215,14 @@ async function handleDM(message) {
         + '\nTo set or replace it: `!bankr <your-bankr-api-key>` (create one at https://bankr.bot/api — Agent API and Wallet API on, Read Only off).');
       return;
     }
+    if (!encKey) return refuseUnencrypted(message);
     setUserBankrKey(message.author.id, apiKey);
     console.log(`[bankr] key linked for ${message.author.id}`);
     await message.reply(
       '✅ Bankr linked. I can now trade and check balances on your Bankr wallet when you ask.\n\n' +
-      '⚠️ This key controls your Bankr wallet — keep only what you\'re comfortable with there. DM `!bankr-remove` anytime to unlink, or `!bankr` to check status.'
+      '⚠️ This key controls your Bankr wallet — keep only what you\'re comfortable with there. DM `!bankr-remove` anytime to unlink, or `!bankr` to check status. ' +
+      'Revoke the key at bankr.bot/api if you stop using this bot.\n\n' +
+      HOST_ACCESS_NOTE + DM_KEY_NOTE
     );
     return;
   }
@@ -3130,7 +3236,7 @@ async function handleDM(message) {
 
   if (content.startsWith('!llm ')) {
     const parts = content.slice('!llm '.length).trim().split(/\s+/);
-    const provider = parts[0]?.toLowerCase();
+    const provider = ({ nous: 'hermes' })[parts[0]?.toLowerCase()] ?? parts[0]?.toLowerCase();
     const apiKey = parts[1];
     const model = parts[2] || null; // optional, used for openrouter and hermes
 
@@ -3150,16 +3256,18 @@ async function handleDM(message) {
         '  `!llm hermes <key> [model]`\n' +
         '  Example: `!llm hermes sk-... tencent/hy4-flash:free`  (free tier)\n' +
         '  Nous Portal proxies 200+ models — see portal.nousresearch.com/info\n\n' +
-        'Your key is stored encrypted and used instead of the host key. DM `!llm-remove` to disconnect.'
+        'Your key is stored encrypted and used instead of the host key. DM `!llm-remove` to disconnect.\n' +
+        'Tip: set a spending limit on the key with your provider.'
       );
       return;
     }
 
     if (!['anthropic', 'gemini', 'openai', 'openrouter', 'hermes'].includes(provider)) {
-      await message.reply('Unknown provider. Use: `anthropic`, `gemini`, `openai`, `openrouter`, or `hermes`');
+      await message.reply('Unknown provider. Use: `anthropic`, `gemini`, `openai`, `openrouter`, or `hermes`' + DM_KEY_NOTE);
       return;
     }
 
+    if (!encKey) return refuseUnencrypted(message);
     setUserLlmKey(message.author.id, provider, apiKey, model);
     const modelNote = provider === 'openrouter' ? ` (model: ${model || 'openai/gpt-4o'})`
       : provider === 'hermes' ? ` (model: ${model || NOUS_MODEL})`
@@ -3168,17 +3276,27 @@ async function handleDM(message) {
       `✅ Connected your ${provider} key${modelNote}.\n\n` +
       `This applies wherever a channel is running on ${provider}. If a channel is on a different ` +
       `provider, say "switch to ${provider}" there first — then it'll run on your own credits.\n\n` +
-      '⚠️ Your key is stored encrypted. DM `!llm-remove` anytime to disconnect.'
+      'DM `!llm-remove` anytime to disconnect. Tip: set a spending limit on this key with your provider, ' +
+      'so a leaked key can only cost so much.\n\n' +
+      HOST_ACCESS_NOTE + DM_KEY_NOTE
     );
     return;
   }
 
-  if (content === '!llm-remove' || content.startsWith('!llm-remove ')) {
-    const prov = content.slice('!llm-remove'.length).trim().toLowerCase() || null;
-    deleteUserLlmKey(message.author.id, prov);
-    await message.reply(prov
-      ? `🗑️ Your ${prov} key has been removed.`
-      : '🗑️ All your LLM keys have been removed. The bot will use host keys going forward.');
+  if (content.trim() === '!llm-remove' || content.startsWith('!llm-remove ')) {
+    const arg = content.slice('!llm-remove'.length).trim().toLowerCase();
+    // 'nous' is another name for the stored 'hermes'.
+    const prov = arg ? (({ nous: 'hermes' })[arg] ?? arg) : null;
+    if (prov && !['anthropic', 'gemini', 'openai', 'openrouter', 'hermes'].includes(prov)) {
+      await message.reply('Unknown provider. Use: `anthropic`, `gemini`, `openai`, `openrouter` or `hermes` — or `!llm-remove` alone to remove them all.');
+      return;
+    }
+    const removed = deleteUserLlmKey(message.author.id, prov);
+    await message.reply(!removed
+      ? (prov ? `You had no ${prov} key stored, so nothing was removed.` : 'You had no LLM keys stored, so nothing was removed.')
+      : prov
+        ? `🗑️ Your ${prov} key has been removed.`
+        : '🗑️ All your LLM keys have been removed.');
     return;
   }
 
@@ -3197,6 +3315,13 @@ async function handleDM(message) {
       '📄 Attach a PDF (up to 3, 10 MB each, text-based) and I\'ll read it. While a document is in the conversation, any transfer I start waits for your `!confirm`.\n\n' +
       'Get a Quidli API key at https://connect.quid.li'
     );
+    return;
+  }
+
+  // A key command somewhere other than the start ("hey !connect KEY") would
+  // otherwise go to the model with the key in it.
+  if (KEY_IN_CHANNEL_RE.test(content)) {
+    await message.reply('That looks like a key. Put the command at the start of its own message, e.g. `!connect <key>`. I didn\'t send it anywhere.' + DM_KEY_NOTE);
     return;
   }
 
@@ -3450,7 +3575,27 @@ client.once(Events.ClientReady, (c) => {
   }
   console.log(`   Quidli: ${QUIDLI_API_KEY ? 'API key' : 'x402 payments'}`);
   console.log(`   Bankr: per-user keys (DM !bankr <key>)${BANKR_API_KEY ? ' + owner host key' : ''}`);
-  console.log(`   Key storage: ${encKey ? 'encrypted (AES-256-GCM)' : '⚠️  plaintext — set MASTER_ENCRYPTION_KEY to encrypt'}`);
+  console.log(`   Key storage: ${encKey ? 'encrypted (AES-256-GCM)' : '⚠️  OFF — MASTER_ENCRYPTION_KEY is not set, so users cannot link keys. See README, "Securing your bot"'}`);
+  // New releases: installed (or announced) once a day; the owner is told what changed.
+  const updater = createAutoUpdater({
+    dir: fileURLToPath(new URL('.', import.meta.url)),
+    mode: AUTO_UPDATE,
+    canRestart: supervised(),
+    // Never restart mid-send, or mid-payout: a payout runs for minutes in a child
+    // process that a restart would kill (README, "Don't restart during a payout").
+    restart: function restartWhenIdle() {
+      if (shutdown.inflightCount > 0 || spawnSync('pgrep', ['-f', 'payout.js']).status === 0) {
+        console.log('[update] new release installed; waiting for running work to finish before restarting');
+        setTimeout(restartWhenIdle, 60_000);
+        return;
+      }
+      shutdown.shutdown('update');
+    },
+    notifyOwner: (t) => (BOT_OWNER_ID ? c.users.fetch(BOT_OWNER_ID).then((u) => u.send(t)).then(() => {}) : Promise.resolve()).catch(() => {}),
+  });
+  console.log(`   Updates: ${!updater.enabled ? 'off (AUTO_UPDATE=false)' : String(AUTO_UPDATE).toLowerCase() === 'notify' ? 'owner is told about new releases' : supervised() ? 'new releases installed daily, then restarted' : 'new releases installed daily; restart to run them (not under pm2)'}`);
+  updater.reportStartup().catch(() => {});
+  updater.start();
   if (ACTIVE_CHANNELS.size > 0) {
     console.log(`   Active channels: ${[...ACTIVE_CHANNELS].join(', ')}`);
   } else {
@@ -3459,7 +3604,10 @@ client.once(Events.ClientReady, (c) => {
   // Leave any server not on the allowlist, then store the first allowed guild for role lookups
   c.guilds.cache.forEach((g) => leaveIfNotAllowed(g));
   if (ALLOWED_GUILDS.size > 0) console.log(`   Allowed guilds: ${[...ALLOWED_GUILDS].join(', ')}`);
-  activeGuild = c.guilds.cache.find((g) => guildAllowed(g.id)) ?? null;
+  // The home server: HOME_GUILD_ID if set, else the first allowed server. Server
+  // tools answer only for it (see requireHomeMember).
+  activeGuild = (HOME_GUILD_ID ? c.guilds.cache.get(HOME_GUILD_ID) : c.guilds.cache.find((g) => guildAllowed(g.id))) ?? null;
+  if (HOME_GUILD_ID && !activeGuild) console.warn(`⚠️  HOME_GUILD_ID ${HOME_GUILD_ID} isn't a server this bot is in. Server tools are off.`);
   if (activeGuild) console.log(`   Guild: ${activeGuild.name}`);
   // Re-queue any scheduled drops that survived a restart
   loadPendingDrops();
@@ -3529,10 +3677,15 @@ client.on(Events.MessageCreate, async (message) => {
     handleDM(message).catch((err) => console.error('[dm] unhandled error:', err));
     return;
   }
-  // A Bankr key posted in a server channel must never reach the model or history.
-  if (/^(<@!?\d+>\s*)?!bankr(?![-\w])[\s:=]*\S/i.test(message.content.trim())) {
+  // A key posted in a server channel must never reach the model or history.
+  // Matches a key command anywhere in the message (after a user or role mention,
+  // or mid-sentence), but only when a key-length token follows, so a short
+  // argument or another bot's command with the same name is left alone.
+  const keyCmd = message.content.match(KEY_IN_CHANNEL_RE);
+  if (keyCmd) {
+    const cmd = keyCmd[1].toLowerCase();
     const deleted = await message.delete().then(() => true).catch(() => false);
-    await message.channel.send(`<@${message.author.id}> never post a Bankr key in a channel — DM me \`!bankr <key>\` instead.${deleted ? ' (Deleted your message.)' : ' I could not delete it — delete it yourself and rotate the key.'}`).catch(() => {});
+    await message.channel.send(`<@${message.author.id}> never post a key in a channel — DM me \`!${cmd} ...\` instead.${deleted ? ' (Deleted your message.)' : ' I could not delete it — delete it yourself and replace the key.'}`).catch(() => {});
     return;
   }
   // Check channel watchers on every message (no @mention needed)
