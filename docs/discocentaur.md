@@ -12,7 +12,7 @@ A Claude-powered Discord bot with [Quidli Connect](https://connect.quid.li) inte
 - **Market questions** — token prices, contract addresses and your Bankr wallet balance, via Bankr
 - **Pay invoices from a PDF** — drop an invoice in chat; the bot reads it and prepares the payment to the vendor's email or social handle, held until you `!confirm` ([details](#pdf-attachments))
 - **Multi-chain** — Base by default, or any chain Connect offers for drops; the bot reads that list from Connect rather than keeping its own (on 2026-11-11: Ethereum, Optimism, Polygon, Arbitrum, Avalanche, World Chain, Monad, Robinhood Chain, Arc and Solana). Explorer links follow the chain
-- **Look up wallets** — resolve any Discord user, Farcaster handle, Twitter, email, GitHub, LinkedIn, Slack, Telegram, or phone number to their ETH/SOL wallet address
+- **Look up wallets** — resolve any Discord user or other social identity Connect supports (X, Farcaster, Bluesky, GitHub, Telegram, email, phone, …) to their ETH/SOL wallet address
 - **Check reputation scores** — get a composite web3 reputation score (Neynar, Lens, Ethos) for any user by social identity
 - **Check who you trust** — reply to someone and ask "is this my co-founder?"; the bot checks your onchain trust graph by their account ID, not their display name ([details](#replying-to-a-message))
 - **Send guardrail** — you choose whether sends wait for `!confirm`: never, always, or when you're replying to someone ([details](#send-guardrail))
@@ -78,6 +78,7 @@ The LLM decides when to call tools based on natural language. No commands needed
    - Read Messages / View Channels
    - Send Messages
    - Read Message History
+   - Manage Messages (optional — lets the bot delete a key someone posts in a channel by mistake)
 5. Open the generated URL in a browser and invite the bot to your server.
 
 ### 2. Configure environment variables
@@ -92,7 +93,7 @@ cp .env.example .env
 | `DISCORD_TOKEN` | ✅ | Bot token from the Discord Developer Portal |
 | `ANTHROPIC_API_KEY` | ✅ | API key from [console.anthropic.com](https://console.anthropic.com) |
 | `QUIDLI_API_KEY` | ✅ | API key from [connect.quid.li](https://connect.quid.li) |
-| `MASTER_ENCRYPTION_KEY` | ✅ | 64 hex chars (32 bytes) — encrypts stored user API keys. Generate with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"` |
+| `MASTER_ENCRYPTION_KEY` | ✅ | A random secret you generate (not a Quidli key): 64 hex chars that encrypt the keys your users link. Generate with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`. Without it the bot runs, but users can't link keys. Back it up — see [Securing your bot](#securing-your-bot) |
 | `BOT_OWNER_ID` | ✅* | Your Discord user ID. Grants you the host Quidli wallet without `!connect`, **and** is the only account that can use the host's LLM keys by default. Leave it unset and nobody can — every user must bring their own key. |
 | `BANKR_API_KEY` | — | Your own [Bankr](https://bankr.bot/api) key, used only by `BOT_OWNER_ID`. Everyone else links their own with `!bankr <key>`. Needed for swaps and market questions; the bot runs without it, minus those ([details](#bankr--swaps-and-market-data)) |
 | `BRAVE_SEARCH_API_KEY` | — | From [brave.com/search/api](https://brave.com/search/api) — required for web search and conditional drops |
@@ -160,6 +161,84 @@ rather than `[SIGKILL]`.
 Stored keys that can't be decrypted (for example after `MASTER_ENCRYPTION_KEY` changed) are
 treated as missing and logged once as `[keys] ⚠️  a stored key … could not be read` — they are
 never sent upstream as a key. A malformed `MASTER_ENCRYPTION_KEY` stops the bot at startup.
+
+## Updating
+
+Releases are git tags (`v1.2.0`, …). Your bot only ever moves to a release, never to whatever was
+last pushed to `main`.
+
+**Automatically (default).** Once a day the bot checks for a newer release. If there is one it:
+
+1. refuses to touch anything if you've edited tracked files or made your own commits — you're
+   told why and nothing changes; `.env` and `users.db` are untracked and always left alone;
+2. moves to the release, and reinstalls packages only if `package.json` / `package-lock.json`
+   changed;
+3. checks the new code (`node --check bot.js`, `npm test`) and puts everything back if that fails;
+4. restarts into it — under pm2 only, since pm2 brings the bot back. It waits until nothing is
+   being sent and no payout is running, checking again every minute. Not under pm2, you get a
+   message asking you to restart.
+
+After the restart the owner (`BOT_OWNER_ID`) gets a DM saying which release is running and what
+changed. Problems are DMed too, once each.
+
+| `AUTO_UPDATE` | What happens |
+|---|---|
+| `true` (default) | install new releases daily, then restart (pm2) |
+| `notify` | only DM the owner when a release is out |
+| `false` | nothing |
+
+`AUTO_UPDATE_RESTART=exit` makes the bot restart itself outside pm2 — use it only if something
+else restarts the process (systemd `Restart=always`, Docker `--restart always`).
+
+**By hand.**
+
+```bash
+npm run update               # install the newest release, then restart the bot
+npm run update -- --check    # just say whether one is out
+npm run update -- --rollback # undo the last update, then restart; that release is skipped
+```
+
+If an update ever stops the bot from starting, run `npm run update -- --rollback` and restart.
+
+**Publishing a release** (maintainers): merge to `main`, then
+
+```bash
+git tag -a v1.2.0 -m "One line hosts will see in the update DM" && git push origin v1.2.0
+```
+
+Hosts pick it up within a day. Untagged commits never reach them.
+
+## Securing your bot
+
+Your users link their own keys to your bot (`!connect`, `!bankr`, `!llm`, `!minds`). You are holding them for them, so set this up before you invite anyone.
+
+**Set `MASTER_ENCRYPTION_KEY` first.** It's a random secret you generate; it isn't issued by Quidli and isn't your `QUIDLI_API_KEY`. Without it the bot won't store user keys at all: it tells the user why and saves nothing. If you add it to a bot that already stored keys without it (older versions did), the next start encrypts them and logs `[keys] encrypted N key(s) that were stored before MASTER_ENCRYPTION_KEY was set`.
+
+**Check it's on.** The startup log says `Key storage: encrypted (AES-256-GCM)`. `OFF` means the master key isn't set.
+
+**Keep the bot to your server.** In the Discord Developer Portal, under Bot, turn **Public Bot** off so only you can add it to servers. If it's in more than one server, set `HOME_GUILD_ID` to the one whose members it serves: member lists, presence, message search and presence-based drops only work there, only for members, and search only covers channels the person asking can read.
+
+**You can read your users' keys.** Encryption protects them from anyone who gets the database without the master key. It can't protect them from you, or from anyone who gets into the machine, because the bot needs the real key to act for the user. The bot tells users this when they link a key, and suggests they only link keys to bots they trust.
+
+**Look after the master key.**
+- Keep a copy somewhere other than this machine, such as a password manager. If it's lost or changed, every stored key becomes unreadable and users have to link theirs again.
+- Never back it up together with `users.db`: the two together are your users' keys in plain text. Whole-disk backups (Time Machine, iCloud, VPS snapshots) include both, so treat those backups as sensitive.
+- Run `chmod 600 .env users.db` so other accounts on the machine can't read them.
+- `.env` and `users.db` are gitignored. Keep it that way; this repo is public.
+
+**Chat history.** Discord doesn't let bots delete a user's messages in a DM, so whenever a DM carries a key (linked or not) the bot asks the user to delete their message themselves. A key posted with a key command in a server channel (anywhere in the message, mentions included) never reaches the model; the bot deletes it if it has Manage Messages, and otherwise tells the user to delete it and replace the key.
+
+**If the machine or `.env` may be compromised**
+1. Stop the bot: `pm2 stop claudetaur`.
+2. Replace your own keys in `.env`: the bot token, `QUIDLI_API_KEY`, `BANKR_API_KEY` and any LLM keys.
+3. Tell your users to revoke the keys they linked and make new ones: Quidli at connect.quid.li, Bankr at bankr.bot/api, LLM keys with their provider.
+4. Generate a new `MASTER_ENCRYPTION_KEY`. Keys stored under the old one become unreadable, so users link their new keys again.
+5. Start the bot again.
+
+**Tips to pass on to your users.** The bot already mentions some of these when a key is linked.
+- **Bankr:** restrict the key to your server's public IP address at bankr.bot/api, so a stolen key doesn't work anywhere else. Give users the IP to use.
+- **LLM keys:** set a spending limit with the provider.
+- **Wallets:** keep only what they're comfortable with in the Smart Send and Bankr wallets these keys control.
 
 ## Per-user API keys
 
@@ -269,12 +348,10 @@ attestation from the key owner's wallet — and are offered only because they ar
 `!confirm <code>`, whether or not a document is in the conversation. Any other write tool Connect
 adds stays withheld until someone deliberately adds it to that set.
 
-**Trusting a group.** Connect attests one identity per call, so "trust everyone in core at level 80,
-context team:quidli" would otherwise mean one `!confirm` per person. The bot's own `trust_many`
-tool holds the whole list (up to 25) behind **one** `!confirm`, then calls `connect_trust_create`
-for each person in turn. Each is still its own transaction on Base, paid in ETH by your Connect wallet.
-The member list comes from `discord_get_role_members` for a role. A failure part way through is reported per person and
-the rest still run. Logic in `held-actions.js` (`validateTrustBatch`); tests in
+**Trusting a group.** Asking for several people one by one would mean one `!confirm` per person. The bot's own `trust_many`
+tool holds the whole list (up to 25) behind **one** `!confirm`, then sends it to `connect_trust_create`
+in a single call: one transaction on Base, paid in ETH by your Connect wallet. The member list comes from `discord_get_role_members` for a role`.
+The reply says who was newly trusted, who already was, and whose wallet Connect is still setting up (ask again in a minute for them). Logic in `held-actions.js` (`validateTrustBatch`); tests in
 `test/pdf.test.mjs`.
 
 How it works:
@@ -520,7 +597,8 @@ DM before approving.
 
 **Don't restart during a payout.** The CLI runs in its own process, and a pm2 restart stops it too;
 the bot's 10-second shutdown wait doesn't cover a run that takes minutes. Check
-`pgrep -fl payout.js` before deploying.
+`pgrep -fl payout.js` before restarting by hand. Automatic updates already wait: the bot restarts
+into a new release only once no payout (and no send) is running.
 
 ## Role management
 
@@ -603,12 +681,22 @@ request, or switch providers — nothing after the cap was executed.
 
 ## How recipients are resolved
 
-Connect resolves recipients itself. `connect_drop` takes social recipients (email, phone,
-Telegram, Discord, Farcaster, X, GitHub — by numeric id or username) and pays their Ethereum
-address on EVM chains or their Solana address on Solana, creating a wallet for people who don't
-have one yet. linkedin and slack aren't accepted by `connect_drop`: the model looks those up with
-`connect_lookup` and sends to the returned address as `{ "type": "wallet", "id": … }`. The bot
-does not look anyone up before a send.
+Connect resolves recipients itself. `connect_drop` takes social recipients and pays their
+Ethereum address on EVM chains or their Solana address on Solana, creating a wallet for people
+who don't have one yet. Which platforms it accepts, and how each is written, is whatever
+Connect's MCP says today: the bot keeps no list of its own. The bot does not look anyone up
+before a send.
+
+**New Connect features need no bot update.** Every 10 minutes the bot re-reads Connect's tool
+list. Connect's own tools (`connect_drop`, `connect_lookup`, the trust tools, …) are offered to
+the model exactly as Connect describes them. The bot's own tools that end in a Connect call —
+scheduled and conditional drops, watchers, claim links, swap-and-send and `trust_many` — copy
+their recipient types and send options from Connect's live schema at the same moment
+(`createToolSchemaSync` in `connect-mcp.js`), and stored jobs forward every `connect_drop` field
+Connect currently accepts. So a new platform (Bluesky) or send option (`trustFilter`,
+`ignoreFailedRecipients`) reaches a running bot within 10 minutes, without a restart. The model
+reads per-platform rules from Connect's tool descriptions, so don't add platform lists to the
+system prompt; a test fails if `bot.js` hard-codes one.
 
 Mentions reach the model as the recipient `connect_drop` takes —
 `@Guillaume = {"type":"discord","id":"731076204307677226"}` — so it sends by ID. A Discord

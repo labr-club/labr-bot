@@ -6,6 +6,10 @@ It runs on [Quidli Connect](https://connect.quid.li), so anyone can be paid by t
 
 More at [labr.club](https://labr.club).
 
+> **Already running Labr?** Update once by hand (`git pull && npm ci`, then restart). From then on
+> the bot installs new releases itself and tells you when it has: see
+> [Updating](docs/discocentaur.md#updating).
+
 ## Quick start (about 5 minutes)
 
 You need [Node.js 22](https://nodejs.org) or newer.
@@ -37,7 +41,8 @@ Then it prints an invite link. Add the bot to your server, setup sees it join, a
 
 - **Paid tasks for merged pull requests.** Clone [contributor-payout](https://github.com/justinquidli/contributor-payout) next to this folder and fill in its `.env`. Then the bot owner can say `@Labr pay the contributors of owner/repo 500 USDC for the last 7 days`: it scores the merged PRs, posts the split and pays after `!confirm`.
 - **Token access.** Give server access, the shared AI key and payouts only to holders of a token. See [Token access](LABR.md#token-access).
-- **Run it permanently.** `npm i -g pm2`, then `pm2 start labr.config.cjs && pm2 save`. Logs: `pm2 logs labr`.
+- **Run it permanently.** `npm i -g pm2`, then `pm2 start labr.config.cjs && pm2 save`. Logs: `pm2 logs labr`. Under pm2 the bot installs new releases itself; see [Updating](docs/discocentaur.md#updating).
+- **Keep it safe.** Read [Securing your bot](docs/discocentaur.md#securing-your-bot) before you invite anyone: whoever runs the bot can read the keys members link to it.
 
 ## Reference
 
