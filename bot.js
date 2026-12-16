@@ -41,6 +41,7 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { createMcpRegistry, createToolSchemaSync, trustBatchOutcome, MCP_CONFIRM_TOOLS, formatToolRecord } from './connect-mcp.js';
 import { createShutdown } from './shutdown.js';
 import { createAutoUpdater, supervised } from './self-update.js';
+import { setLongTimeout } from './long-timeout.js';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { createSecretBox, encryptPlaintextKeys, NO_MASTER_KEY_REPLY, HOST_ACCESS_NOTE } from './secrets.js';
@@ -643,7 +644,7 @@ async function executeScheduledDrop(jobId) {
 
 function scheduleDropJob(jobId, executeAt) {
   const delay = Math.max(0, executeAt - Date.now());
-  setTimeout(() => executeScheduledDrop(jobId), delay);
+  setLongTimeout(() => executeScheduledDrop(jobId), delay);
 }
 
 function loadPendingDrops() {
@@ -654,7 +655,7 @@ function loadPendingDrops() {
     const executeAt = job.execute_at * 1000;
     const delay = Math.max(0, executeAt - Date.now());
     if (isConditional) {
-      setTimeout(() => executeConditionalDrop(job.id), delay);
+      setLongTimeout(() => executeConditionalDrop(job.id), delay);
     } else {
       scheduleDropJob(job.id, executeAt);
     }
@@ -2171,7 +2172,7 @@ async function runTool(name, input, {
         username: senderUser?.username ?? null,
         provider: activeProvider ?? null,
       }), executeAt);
-    setTimeout(() => executeConditionalDrop(jobId), Math.max(0, checkAtMs - Date.now()));
+    setLongTimeout(() => executeConditionalDrop(jobId), Math.max(0, checkAtMs - Date.now()));
     return JSON.stringify({
       success: true,
       jobId,
@@ -2244,9 +2245,9 @@ async function runTool(name, input, {
     const isConditional = stored.type === 'conditional';
     const delay = Math.max(0, checkAtMs - Date.now());
     if (isConditional) {
-      setTimeout(() => executeConditionalDrop(input.jobId), delay);
+      setLongTimeout(() => executeConditionalDrop(input.jobId), delay);
     } else {
-      setTimeout(() => executeScheduledDrop(input.jobId), delay);
+      setLongTimeout(() => executeScheduledDrop(input.jobId), delay);
     }
     return JSON.stringify({
       success: true,

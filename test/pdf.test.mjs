@@ -253,6 +253,7 @@ function buildRunTool(overrides = {}) {
     db: { prepare: () => ({ run: () => calls.push({ tool: 'db-write' }), all: () => [], get: () => null }) },
     scheduleDropJob: () => {},
     executeConditionalDrop: () => {},
+    setLongTimeout: () => {},
     client: { users: { fetch: async () => null }, channels: { fetch: async () => null } },
     // World ID is opt-in (PAYOUT_APPROVAL=world_id). On here so the World ID
     // tests below run that mode; the default-mode tests override it.
