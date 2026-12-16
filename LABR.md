@@ -40,7 +40,7 @@ Off unless `ACCESS_TOKEN` is set (see `.env.example`). One token, three unlocks:
 | Shared AI key | The holder role counts as a host-key role. Members who have it and nothing else (not the owner, not in `HOST_KEY_ALLOWED_USERS`, no role in `HOST_KEY_ALLOWED_ROLES`) get `ACCESS_AI_TIERS` messages per UTC day, by how much they hold. Counts live in `users.db` (`ai_usage`). A conditional drop's check counts as one message, and only when they have no AI key of their own. A key another member shared with them (`!llm-share`) counts as their own: no cap. |
 | Treasury payouts | Right before a payout runs, every contributor it pays must hold the minimum on the wallet their GitHub resolves to. Otherwise nothing is paid and the bot names who to leave out. The payout tool takes `exclude` (GitHub usernames the user wrote) for the re-run. |
 
-Which wallet counts is Connect's answer for the handle: members who hold in another wallet link it at connect.quid.li and pick it as the wallet for their Discord (and GitHub) account. Holdings are read with `balanceOf` on `ACCESS_CHAIN_ID`; one wallet per handle, not a sum.
+Which wallet counts is Connect's answer for the handle: members who hold in another wallet link it at connect.quidli.xyz and pick it as the wallet for their Discord (and GitHub) account. Holdings are read with `balanceOf` on `ACCESS_CHAIN_ID`; one wallet per handle, not a sum.
 
 Setup in Discord: create the `Holder` role, put the bot's role above it, give `@everyone` only `#welcome`, `#rules` and a `#get-access` channel, and open the rest to `Holder`, `Maintainer` and `Contributor`.
 
