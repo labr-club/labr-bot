@@ -263,6 +263,28 @@ Everyone on these lists spends your credits with the AI provider. Set a spending
 
 If `DISCORD_ALLOWED_USERS` is set, they must be on that list too. Anyone else who can use the bot needs their own AI key (`!llm`). More in [Who can use the host's keys](#who-can-use-the-hosts-keys).
 
+### Share your own AI key
+
+Members can share a key they linked with `!llm` with specific people. Send these in a DM to the bot:
+
+```
+!llm-share <provider> <who>     — share your key for that provider
+!llm-unshare <provider> <who>   — stop sharing it
+!llm-shares                     — who you share with, and who shares with you
+```
+
+The provider is `anthropic`, `openai`, `gemini`, `hermes` (or `nous`) or `openrouter`. `<who>` is an @mention, their Discord user ID, or their username in the bot's server. Display names and nicknames don't work. If the bot can't find them, use the ID.
+
+They spend your credits. Set a spending limit on the key with the provider before you share it. They never see the key, and the bot never copies it: it reads yours each time they use it. Your model choice (for example your Hermes model) comes with it.
+
+Their own key comes first. A shared key comes next (the most recent share, if several people share one). The bot's own keys come last, and only for people allowed to use them.
+
+To stop sharing, use `!llm-unshare`. Removing your key (`!llm-remove`) stops sharing it. So does linking a different key for that provider: share the new one again if you want to. The other person gets a DM when a key is shared with them and when it stops.
+
+Sharing doesn't open a private bot: if `DISCORD_ALLOWED_USERS` is set, the other person must be on it. Only these AI keys can be shared. Connect (Quidli) and Bankr keys can't.
+
+With [token access](../LABR.md#token-access) on, a key shared with a holder counts as their own: no daily cap, and it spends the sharer's credits, not the bot's.
+
 ## Per-user API keys
 
 Users can link their own Quidli account so drops use their Smart Send wallet:
@@ -492,6 +514,8 @@ encrypted (set `MASTER_ENCRYPTION_KEY`) and used instead of the host's:
 !llm hermes <key> [model]
 !llm-remove
 ```
+
+You can share these keys with specific people: see [Share your own AI key](#share-your-own-ai-key).
 
 ### Hermes / Nous Portal
 

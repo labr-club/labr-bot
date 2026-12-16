@@ -5,6 +5,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { createKeySharing } from '../key-sharing.js';
 import {
   pickConditionModel, evaluateCondition, parseConditionResult, CONDITION_MAX_ROUNDS,
 } from '../condition-check.js';
@@ -147,7 +149,7 @@ const build = (names, deps) =>
   new Function(...Object.keys(deps), `${names.map(grab).join('\n')}\nreturn { ${names.join(', ')} };`)(...Object.values(deps));
 
 const OWNER = '1';
-function gate({ own = {}, roles = [], guildRoles = {}, allowedUsers = [], defaultProvider = 'anthropic', fetched = [], access = null, perDay = 2, counts = new Map() } = {}) {
+function gate({ own = {}, roles = [], guildRoles = {}, allowedUsers = [], defaultProvider = 'anthropic', fetched = [], access = null, perDay = 2, counts = new Map(), resolve = null } = {}) {
   return build(['mayUseHostKey', 'hostKeyViaHolderOnly', 'hostKeyAccessFor', 'takeHolderAllowance', 'conditionCheckerFor'], {
     BOT_OWNER_ID: OWNER,
     HOST_KEY_USERS: new Set(allowedUsers),
@@ -166,9 +168,10 @@ function gate({ own = {}, roles = [], guildRoles = {}, allowedUsers = [], defaul
       },
     },
     pickConditionModel,
-    getUserLlmKeyFor: (id, p) => (own[id]?.[p] ? { provider: p, apiKey: own[id][p], model: null } : null),
+    getUserLlmKeyFor: resolve ?? ((id, p) => (own[id]?.[p] ? { provider: p, apiKey: own[id][p], model: null } : null)),
     hostLlmKeys: () => ({ anthropic: 'HOST', openai: null, gemini: null, hermes: null }),
     DEFAULT_LLM_PROVIDER: defaultProvider,
+    usingKey: (_id, key) => key,
   });
 }
 
@@ -207,6 +210,19 @@ test('wiring (Labr): a holder uses their own key first, else the shared key with
   const own = gate({ access: { role: 'Holder' }, guildRoles: { 3: ['Holder'] }, own: { 3: { gemini: 'g3' } }, counts });
   assert.equal((await own.conditionCheckerFor('3', 'ivy', { spend: true })).apiKey, 'g3');
   assert.equal(counts.has('3'), false);
+});
+
+test('wiring (Labr): a key shared with a holder counts as their own: no daily cap', async () => {
+  const sharing = createKeySharing({
+    db: new DatabaseSync(':memory:'),
+    getOwnKey: (u, p) => (u === '3' && p === 'gemini' ? { apiKey: 'g3', model: null } : null),
+  });
+  sharing.share({ sharerId: '3', shareeId: '4', provider: 'gemini' });
+  const counts = new Map();
+  const g = gate({ access: { role: 'Holder' }, guildRoles: { 4: ['Holder'] }, perDay: 1, counts,
+    resolve: (id, p) => sharing.resolveKey(id, p) });
+  for (let i = 0; i < 3; i++) assert.equal((await g.conditionCheckerFor('4', 'hal', { spend: true })).apiKey, 'g3');
+  assert.equal(counts.has('4'), false);
 });
 
 test('wiring: old job without a username gets the ID-only check', async () => {
