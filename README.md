@@ -41,6 +41,8 @@ Then it prints an invite link. Add the bot to your server, setup sees it join, a
 
 - **Paid tasks for merged pull requests.** Clone [contributor-payout](https://github.com/justinquidli/contributor-payout) next to this folder and fill in its `.env`. Then the bot owner can say `@Labr pay the contributors of owner/repo 500 USDC for the last 7 days`: it scores the merged PRs, posts the split and pays after `!confirm`.
 - **Token access.** Give server access, the shared AI key and payouts only to holders of a token. See [Token access](LABR.md#token-access).
+- **Keep it to your people.** Set `DISCORD_ALLOWED_USERS` to the user IDs it's for. Everyone else gets a short note pointing them to their own copy, and can still win drops and `!verify`. See [Securing your bot](docs/discocentaur.md#securing-your-bot).
+- **Share your AI key.** Add people to `HOST_KEY_ALLOWED_USERS`, or roles to `HOST_KEY_ALLOWED_ROLES`, and they run on your AI key and spend your credits, so set a spending limit with the provider. See [Sharing your keys](docs/discocentaur.md#sharing-your-keys).
 - **Run it permanently.** `npm i -g pm2`, then `pm2 start labr.config.cjs && pm2 save`. Logs: `pm2 logs labr`. Under pm2 the bot installs new releases itself; see [Updating](docs/discocentaur.md#updating).
 - **Keep it safe.** Each Labr someone runs is its own bot with its own keys and database; nothing is shared between copies. Whoever runs a copy can read the keys members link to it, including Connect keys that can send from their wallets, so members should only link keys to a Labr run by someone they trust. Read [Securing your bot](docs/discocentaur.md#securing-your-bot) before you invite anyone, and keep **Public Bot** off unless you mean to host it for other servers.
 
