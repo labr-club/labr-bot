@@ -9,6 +9,7 @@ import { dirname, join } from 'node:path';
 import { parseConfirmCommand, parseSendGuard, sendGuardPrompt } from '../held-actions.js';
 import { parseBalanceCommand } from '../wallet-balance.js';
 import { createAccessGate, parseAllowedUsers, refusalText } from '../access-gate.js';
+import { findPastedSecret, pastedSecretReply } from '../pasted-secrets.js';
 
 const SRC = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'bot.js'), 'utf8');
 const grab = (re, what) => {
@@ -46,6 +47,7 @@ function makeBot(allowedRaw, { activeChannels = [] } = {}) {
     handleVerify: async () => { handled.push('verify'); },
     takeSetupPaste: async (m) => { pasteChecks.push(m.content); return false; },
     offerSetup: async () => { handled.push('setup'); },
+    findPastedSecret, pastedSecretReply,
   };
   const { onMessageCreate } = new Function(...Object.keys(deps),
     `${DISPATCH_SRC}\nreturn { onMessageCreate };`)(...Object.values(deps));
