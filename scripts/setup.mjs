@@ -270,7 +270,7 @@ async function main() {
 
   // 3. Connect
   console.log(`\n${b('3/4 Quidli Connect')}`);
-  console.log('  Sign in at https://connect.quid.li, create an API key, and turn on Smart Send.\n');
+  console.log('  Sign in at https://connect.quid.li and tap Enable API access to get your key.\n');
   let chain = CHAINS.base;
   for (;;) {
     v.QUIDLI_API_KEY = await askSecret('  Connect API key', existing.get('QUIDLI_API_KEY'));
@@ -290,7 +290,7 @@ async function main() {
     v.DEFAULT_CHAIN = picked.slug;
 
     const r = chain.sponsored ? me : await checkConnect(v.QUIDLI_API_KEY, fetch, chain);
-    if (!r.smartSendWallet) { bad('Smart Send looks off. Turn it on at https://connect.quid.li → Smart Send before the bot pays anyone.'); break; }
+    if (!r.smartSendWallet) { bad('API access looks off. Enable it at https://connect.quid.li before the bot pays anyone.'); break; }
     if (chain.sponsored) ok(`Sends come from ${r.smartSendWallet}. Fund it with what you'll pay out (gas is sponsored on Base).`);
     else {
       ok(`Sends come from ${r.smartSendWallet} on ${chain.name}. Fund it with what you'll pay out.`);
