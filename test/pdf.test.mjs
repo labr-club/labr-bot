@@ -229,8 +229,8 @@ function buildRunTool(overrides = {}) {
     summariseRound: (label) => `round ${label}`,
     payoutExecute: async () => { calls.push({ tool: 'payout' }); return { status: 'ok', executed: true }; },
     // Labr: runTool pays through the holder check; with token access off it is a pass-through.
-    // Labr: conditional drops need a host Claude key to check the condition.
-    anthropic: {},
+    // The key that checks a conditional drop's condition; null when the sender has none they may use.
+    conditionCheckerFor: async () => ({ provider: 'anthropic', apiKey: 'k', host: false }),
     gatedPayoutExecute: async () => { calls.push({ tool: 'payout' }); return { status: 'ok', executed: true }; },
     payoutProposal: async () => ({ status: 'ok', label: 'dc-demo-1', proposal: '@alice — 100 BNKR (100.00%)' }),
     mcpToolNames: new Set(['connect_drop']),
@@ -253,6 +253,7 @@ function buildRunTool(overrides = {}) {
     db: { prepare: () => ({ run: () => calls.push({ tool: 'db-write' }), all: () => [], get: () => null }) },
     scheduleDropJob: () => {},
     executeConditionalDrop: () => {},
+    setLongTimeout: () => {},
     client: { users: { fetch: async () => null }, channels: { fetch: async () => null } },
     // World ID is opt-in (PAYOUT_APPROVAL=world_id). On here so the World ID
     // tests below run that mode; the default-mode tests override it.
@@ -303,6 +304,15 @@ for (const [tool, input] of Object.entries(moneyInputs)) {
     assert.equal(calls.length, 1, 'confirmed call executes');
   });
 }
+
+test('conditional_drop with no model the sender may use is refused and stores nothing', async () => {
+  const { calls, deps } = buildRunTool();
+  const tool = new Function(...Object.keys(deps), `${runToolSrc}\nreturn runTool;`)(...Object.values({ ...deps, conditionCheckerFor: async () => null }));
+  const out = JSON.parse(await tool('conditional_drop', moneyInputs.conditional_drop, { senderId: 'u1', senderApiKey: 'k', confirmed: true }));
+  assert.equal(out.status, 'refused');
+  assert.match(out.error, /^Nothing was scheduled\..*`!llm <provider> <key>`/);
+  assert.deepEqual(calls, [], 'nothing stored');
+});
 
 test('payout with World ID turned on: proposes, posts the split, and asks World ID, never !confirm', async () => {
   const { runTool, calls, deps } = buildRunTool();

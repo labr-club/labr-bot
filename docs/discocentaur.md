@@ -505,6 +505,8 @@ key. There's no host-level OpenRouter key: it's per-user only, so each person DM
 
 Scheduled drops survive bot restarts. Conditional drops use Brave Search to evaluate the condition at the scheduled check time.
 
+The condition is checked with the AI key of whoever scheduled the drop: one they linked with `!llm` (Anthropic, OpenAI, Gemini, OpenRouter or Nous), preferring the provider they were using. The host's keys are used only for the owner and people allowed to use them ([Who can use the host's keys](#who-can-use-the-hosts-keys)), and that is checked again when the condition is. Someone with neither is told to link a key and nothing is scheduled; if they have none by check time, the drop is cancelled and they get a DM saying why.
+
 ## Channel watchers
 
 ```
