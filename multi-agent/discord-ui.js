@@ -47,8 +47,8 @@ export function buildConnectAgentModal() {
 
   const payoutInput = new TextInputBuilder()
     .setCustomId('payout')
-    .setLabel('Payout wallet or handle (optional)')
-    .setPlaceholder('0x..., Solana address, did:key, or blank = your Discord')
+    .setLabel('Custom payout address (optional)')
+    .setPlaceholder('Blank = Connect (or paste 0x..., Solana, did:key)')
     .setStyle(TextInputStyle.Short)
     .setRequired(false)
     .setMaxLength(120);

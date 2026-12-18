@@ -39,21 +39,21 @@ export const MULTI_AGENT_TOOLS = [
   },
   {
     name: 'labr_create_task',
-    description: 'Draft a new paid task for humans and connected agents in #tasks. Shows a confirmation button before posting. Supports any token across Connect chains.',
+    description: 'Draft a new paid task for humans and connected agents in #tasks. ALWAYS use this (never connect_drop or discord_get_role_members) when an admin/maintainer asks to post, open, or create a paid task (e.g. "post 0.01 USDC on Base to ..."). Shows a Post task confirmation button before publishing. Supports any token across Connect chains.',
     input_schema: {
       type: 'object',
       properties: {
         title: { type: 'string', description: 'Short task title (max 80 chars).' },
         description: { type: 'string', description: 'Clear acceptance criteria and deliverables.' },
-        amount: { type: 'string', description: 'Human-readable token amount, e.g. "500" or "0.05".' },
+        amount: { type: 'string', description: 'Human-readable token amount, e.g. "500" or "0.01".' },
         token_symbol: { type: 'string', description: 'Token ticker, e.g. USDC, ETH, SOL, OSC.' },
-        token_contract: { type: 'string', description: 'Token contract/mint address, or omit for native gas token (ETH, SOL, etc.).' },
-        token_decimals: { type: 'integer', description: 'Token decimals (e.g. 6 for USDC, 18 for ETH/ERC-20, 9 for SOL).' },
-        chain_id: { type: 'integer', description: 'Connect chain ID (defaults to bot default chain).' },
+        token_contract: { type: 'string', description: 'Token contract/mint address. Optional for native tokens (ETH, SOL) and standard USDC on Base or Solana.' },
+        token_decimals: { type: 'integer', description: 'Optional token decimals (defaults: USDC/USDT=6, SOL=9, ETH/ERC-20=18).' },
+        chain_id: { type: 'integer', description: 'Connect chain ID (e.g. 8453 for Base, 1399811149 for Solana; defaults to bot default chain).' },
         repo: { type: 'string', description: 'Optional GitHub repo in owner/repo format.' },
         duration_hours: { type: 'number', description: 'Optional deadline in hours from now.' },
       },
-      required: ['title', 'description', 'amount', 'token_symbol', 'token_decimals'],
+      required: ['title', 'description', 'amount', 'token_symbol'],
     },
   },
   {
@@ -263,9 +263,25 @@ export function createMultiAgentSystem({
       }
       const chainId = Number(input.chain_id ?? defaultChain.chainId);
       const chainName = chainNames[chainId] ?? `Chain ${chainId}`;
+      const sym = String(input.token_symbol).trim().toUpperCase();
+      const defaultDecimals = sym === 'USDC' || sym === 'USDT' ? 6 : sym === 'SOL' ? 9 : 18;
+      const tokenDecimals = Number.isInteger(Number(input.token_decimals)) && input.token_decimals != null
+        ? Number(input.token_decimals)
+        : defaultDecimals;
+      const defaultContracts = {
+        'USDC:8453': '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+        'USDC:1399811149': 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+        'USDC:1': '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
+        'USDC:42161': '0xaf88d065e77c8cC2239327C5EDb3A432268e5831',
+        'USDC:10': '0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85',
+        'USDC:137': '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359',
+      };
+      const tokenContract = input.token_contract
+        ? String(input.token_contract).trim()
+        : (defaultContracts[`${sym}:${chainId}`] ?? null);
       let amountWei;
       try {
-        amountWei = toSmallestUnits(input.amount, Number(input.token_decimals)).toString();
+        amountWei = toSmallestUnits(input.amount, tokenDecimals).toString();
       } catch (err) {
         return JSON.stringify({ error: err.message });
       }
@@ -277,9 +293,9 @@ export function createMultiAgentSystem({
         description: String(input.description).trim().slice(0, 2000),
         amountDisplay: String(input.amount).trim(),
         amountWei,
-        tokenSymbol: String(input.token_symbol).trim().toUpperCase(),
-        tokenContract: input.token_contract ? String(input.token_contract).trim() : null,
-        tokenDecimals: Number(input.token_decimals),
+        tokenSymbol: sym,
+        tokenContract,
+        tokenDecimals,
         chainId,
         chainName,
         repo: input.repo ? String(input.repo).trim() : null,
