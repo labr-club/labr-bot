@@ -58,6 +58,7 @@ import {
 } from './key-sharing.js';
 import { createSetupFlow, createAutoPrompt, setupState, handoffText, WELCOME_INTRO } from './onboarding.js';
 import { checkConnect, checkAiKey, checkBankr } from './key-checks.js';
+import { createMultiAgentSystem, MULTI_AGENT_TOOLS } from './multi-agent/index.js';
 
 // ─── Config ──────────────────────────────────────────────────────────────────
 
@@ -990,9 +991,17 @@ async function quidliDropOnce(args, apiKey = QUIDLI_API_KEY) {
     throw new Error('No Quidli API key available for this drop. Link your Connect key, or ask the bot owner to configure a host key.');
   }
   const chainId = args?.chainId ?? DEFAULT_CHAIN_ID;
-  const body = JSON.parse(await mcpCallTool('connect_drop', {
-    ...toolSchemaSync.pick(args), chainId, idempotencyKey: crypto.randomUUID(),
-  }, apiKey));
+  const callArgs = {
+    ...toolSchemaSync.pick(args),
+    chainId,
+    idempotencyKey: args?.idempotencyKey || crypto.randomUUID(),
+  };
+  let raw = await mcpCallTool('connect_drop', callArgs, apiKey);
+  for (let i = 0; i < 5 && /"httpStatus":\s*202/.test(raw); i++) {
+    await new Promise((r) => setTimeout(r, 3000));
+    raw = await mcpCallTool('connect_drop', callArgs, apiKey);
+  }
+  const body = JSON.parse(raw);
   return { ...body, explorerUrl: explorerTxUrl(chainId, body?.transferHash) };
 }
 
@@ -1379,6 +1388,7 @@ const tools = [
       required: ['repo', 'budget', 'since'],
     },
   },
+  ...MULTI_AGENT_TOOLS,
 ];
 
 // The bot's own tools that end in a Connect call take their recipient types and
@@ -1966,6 +1976,9 @@ async function runTool(name, input, {
       return heldToolResult(held.code, name);
     }
   }
+
+  const maOut = typeof multiAgent !== 'undefined' ? await multiAgent?.handleTool(name, input, { senderId, currentChannelId }) : null;
+  if (maOut !== null && maOut !== undefined) return maOut;
 
   // Tools discovered from Connect's MCP server. Called with the sender's own key
   // — the host key is only used for the owner, same rule as the REST tools. A
@@ -3745,11 +3758,18 @@ async function takeSetupPaste(message) {
   return true;
 }
 
-// Checklist buttons. They only ever appear in the person's own DM.
+// Checklist buttons (setup:*) and multi-agent task/agent interactions (ma:*).
 async function onSetupButton(interaction) {
-  if (!interaction.isButton?.() || !String(interaction.customId).startsWith('setup:')) return;
+  const cid = String(interaction?.customId ?? '');
+  const isSetup = interaction.isButton?.() && cid.startsWith('setup:');
+  const isMultiAgent = (interaction.isButton?.() || interaction.isModalSubmit?.()) && cid.startsWith('ma:');
+  if (!isSetup && !isMultiAgent) return;
   if (!accessGate.allows(interaction.user.id)) {
     await interaction.reply({ content: ACCESS_REFUSAL, flags: 64 }).catch(() => {});
+    return;
+  }
+  if (isMultiAgent) {
+    if (typeof multiAgent !== 'undefined') await multiAgent?.onInteraction(interaction);
     return;
   }
   if (interaction.guildId) {
@@ -3979,6 +3999,30 @@ const client = new Client({
   partials: [Partials.Channel, Partials.Message],
 });
 
+const multiAgent = createMultiAgentSystem({
+  db,
+  client,
+  getActiveGuild: () => activeGuild,
+  ownerId: BOT_OWNER_ID,
+  env: process.env,
+  connectDrop: (dropArgs) => quidliDrop(dropArgs, QUIDLI_API_KEY),
+  defaultChain: DEFAULT_CHAIN_INFO,
+  chainNames: CHAIN_NAMES,
+  postPayoutReceipt: async ({ task, results, approverId }) => {
+    const ch = activeGuild?.channels?.cache?.find((c) => c.name === 'payouts' && c.isTextBased?.());
+    if (!ch) return;
+    const lines = results.map((r) => {
+      const ownerNote = r.ownerId && r.agentId ? ` (owner <@${r.ownerId}>)` : '';
+      const tx = r.explorerUrl ?? `tx \`${r.transferHash}\``;
+      return `- **${r.label}**${ownerNote}: ${r.amountDisplay} ${task.tokenSymbol} (${tx})`;
+    });
+    await ch.send({
+      content: `💸 <@${approverId}> approved Task #${task.id} (${task.title}) on ${task.chainName}:\n${lines.join('\n')}`,
+      allowedMentions: { parse: [] },
+    }).catch((err) => console.error('[payouts] task receipt failed:', err.message));
+  },
+});
+
 client.once(Events.ClientReady, (c) => {
   const defaultModel = DEFAULT_LLM_PROVIDER === 'gemini' ? GEMINI_MODEL
     : DEFAULT_LLM_PROVIDER === 'openai' ? OPENAI_MODEL
@@ -4056,6 +4100,7 @@ client.once(Events.ClientReady, (c) => {
   loadChainNames().catch((err) => console.error('[chains] load failed, using the built-in names:', err.message));
   // Additive and non-blocking — a failure here leaves the hardcoded tools intact.
   registerMcpTools();
+  multiAgent.start().catch((err) => console.error('[multi-agent] MCP server failed to start:', err.message));
   if (tokenAccess) {
     tokenAccess.ready().then(({ symbol }) => {
       console.log(`   Token access: ${ACCESS.min} ${symbol} (${ACCESS.token}, chain ${ACCESS.chainId}) -> role ${ACCESS.role}; AI tiers ${ACCESS.tiers.map((t) => `${t.held}:${t.perDay}/day`).join(', ')}`);
@@ -4112,7 +4157,7 @@ async function refuseStranger(message) {
 }
 
 async function onMessageCreate(message) {
-  if (message.author.bot) return;
+  if (message.author.bot) { if (typeof multiAgent !== 'undefined') multiAgent?.onBotThreadMessage(message, { isGuildAllowed: guildAllowed }); return; }
   if (message.guild && !guildAllowed(message.guild.id)) return;
   if (!accessGate.allows(message.author.id)) {
     if (tokenAccess && VERIFY_CMD_RE.test(message.content.trim())) {
@@ -4201,6 +4246,7 @@ async function onMessageCreate(message) {
   }
   // Check channel watchers on every message (no @mention needed)
   checkWatchers(message).catch((err) => console.error('[watcher] error:', err));
+  if (typeof multiAgent !== 'undefined') multiAgent?.onThreadMessage(message).catch((err) => console.error('[multi-agent] thread error:', err.message));
   handleMessage(message).catch((err) =>
     console.error('[bot] unhandled error:', err)
   );
@@ -4214,6 +4260,7 @@ client.on(Events.Error, (err) => console.error('[discord] client error:', err?.m
 
 // Before this there were no signal handlers: pm2's SIGINT ended the process
 // at once, mid-drop or not.
+shutdown.onStop(() => multiAgent.stop());
 shutdown.onStop(() => client.destroy());
 shutdown.install();
 
