@@ -173,7 +173,7 @@ test('allowlist set: a stranger can still win a watcher in a server', async () =
 
 test('the gate is the first thing onMessageCreate does, and the only allowlist check', () => {
   const body = fn('onMessageCreate').split('\n');
-  assert.match(body[1], /if \(message\.author\.bot\) return;/);
+  assert.match(body[1], /if \(message\.author\.bot\) \{.*return; \}/);
   assert.match(body[2], /if \(message\.guild && !guildAllowed\(message\.guild\.id\)\) return;/);
   assert.match(body[3], /if \(!accessGate\.allows\(message\.author\.id\)\) \{/);
   assert.match(SRC, /^client\.on\(Events\.MessageCreate, onMessageCreate\);$/m);

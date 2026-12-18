@@ -164,7 +164,7 @@ test('server allowlist: listed servers stay, others are left, and their messages
   assert.deepEqual(left, ['42']);
 
   assert.match(SRC, /^client\.on\(Events\.MessageCreate, onMessageCreate\);$/m);
-  assert.match(SRC, /^async function onMessageCreate\(message\) \{\n  if \(message\.author\.bot\) return;\n  if \(message\.guild && !guildAllowed\(message\.guild\.id\)\) return;/m,
+  assert.match(SRC, /^async function onMessageCreate\(message\) \{\n  if \(message\.author\.bot\) \{.*isGuildAllowed: guildAllowed.*return; \}\n  if \(message\.guild && !guildAllowed\(message\.guild\.id\)\) return;/m,
     'a message from a server that is not allowed is dropped before anything else runs');
   assert.match(SRC, /client\.on\(Events\.GuildCreate, \(guild\) => \{ leaveIfNotAllowed\(guild\); \}\);/);
 });

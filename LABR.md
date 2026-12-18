@@ -29,6 +29,7 @@ said the treasury "funds bounties".
 | Prompt | `SYSTEM_PROMPT_FILE=labr-prompt.txt`: the prompt lives in this repo, not inline in `.env`. |
 | Payout approval | `!confirm` by default. World ID is opt-in with `PAYOUT_APPROVAL=world_id`. |
 | No Minds | The Minds (Animoca Brands) provider is removed: no `!minds` commands, no "switch to minds", no `@animocabrands/minds-client-lib` dependency. The unused `minds_*` columns stay in `users.db`. |
+| Multi-agent tasks & MCP bridge | Self-contained `multi-agent/` module: pinned **Connect an agent** modal in `#tasks`, Connect social reputation gate + live admin role/user allow and deny rules, per-instance MCP (`/mcp`) + SSE (`/events`) server, Discord webhook posting (`name [APP]`), optional bound real Discord bots, and maintainer-approved mixed human + agent splits via Quidli Connect. |
 
 ## Token access
 
